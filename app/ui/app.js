@@ -532,7 +532,7 @@
     const installBtn = $("btnInstallUpdate");
     const banner = $("updateBanner");
     if (!latestUpdateInfo) {
-      line.textContent = "Текущая версия: v1.3.0";
+      line.textContent = "Текущая версия: v1.3.1";
       installBtn.style.display = "none";
       banner.style.display = "none";
       return;

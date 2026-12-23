@@ -9,7 +9,7 @@ import threading
 import time
 from typing import Any
 
-from flask import Flask, Response, jsonify, render_template, request, stream_with_context
+from flask import Flask, Response, jsonify, render_template, request, send_file, stream_with_context
 from flask_cors import CORS
 import requests
 
@@ -30,6 +30,7 @@ from .mcp_server import PROTOCOL_VERSION as MCP_PROTOCOL_VERSION, build_mcp_info
 from .renderer import RenderedFrame, render_frame
 from .storage import LocalTodoProvider, Storage
 from .totp import format_code, generate_totp, parse_import_input, parse_otpauth_uri
+from .updates import DEFAULT_GITHUB_REPO, download_release_asset, get_latest_release
 from .weather import WeatherService, geocode_city
 
 
@@ -378,7 +379,7 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
             {
                 "ok": True,
                 "service": "trmnl",
-                "version": "1.1.0",
+                "version": "1.3.0",
                 "server_time_ms": int(time.time() * 1000),
                 "active_mode": service.storage.get_active_mode(),
             }
@@ -784,6 +785,28 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
             except ValueError:
                 pass
         return jsonify({"ok": True, "received": event_type})
+
+    # ---------- Прокси обновлений GitHub Releases ----------
+    @app.route("/api/updates/latest", methods=["GET"])
+    def api_updates_latest() -> Response:
+        repo = request.args.get("repo") or DEFAULT_GITHUB_REPO
+        force = request.args.get("force") in ("1", "true", "yes")
+        try:
+            rel = get_latest_release(repo, force=force)
+            return jsonify(rel)
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.route("/api/updates/asset/<int:asset_id>/<path:filename>", methods=["GET"])
+    def api_updates_asset(asset_id: int, filename: str) -> Response:
+        repo = request.args.get("repo") or DEFAULT_GITHUB_REPO
+        try:
+            path = download_release_asset(repo, asset_id, filename)
+            service.log("UPDATE", "GET", f"/api/updates/asset/{asset_id}", 200, f"{filename} ({path.stat().st_size} B)")
+            return send_file(path, as_attachment=True, download_name=filename, mimetype="application/octet-stream")
+        except Exception as exc:  # noqa: BLE001
+            service.log("UPDATE", "GET", f"/api/updates/asset/{asset_id}", 502, str(exc)[:100])
+            return jsonify({"ok": False, "error": str(exc)}), 502
 
     @app.route("/api/logs", methods=["GET"])
     def api_logs() -> Response:

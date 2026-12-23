@@ -18,7 +18,7 @@ from .weather import geocode_city
 
 PROTOCOL_VERSION = "2025-03-26"
 SERVER_NAME = "trmnl-eink"
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.3.0"
 
 TOOLS_SPEC: list[dict[str, Any]] = [
     {

@@ -1167,6 +1167,92 @@ button, input, select, textarea {
   transform: translateX(-50%) translateY(0);
 }
 
+/* ---------- Логотип и блок обновлений ---------- */
+.logo-img {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: block;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-sm);
+}
+
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface-active);
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.update-banner-text {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-xs {
+  padding: 5px 11px;
+  font-size: 12px;
+}
+
+.btn-xs-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.settings-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
+}
+
+.settings-section-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.update-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update-status-line {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.modal-body {
+  max-height: 76vh;
+  overflow-y: auto;
+}
+
 /* ---------- Мобильный адаптив (Android APK) ---------- */
 @media (max-width: 899px) {
   .mobile-only {

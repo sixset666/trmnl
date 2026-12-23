@@ -148,11 +148,16 @@ impl LocalStore {
         }
         settings.poll_interval_sec = settings.poll_interval_sec.clamp(2, 120);
         if settings.device_name.trim().is_empty() {
-            settings.device_name = "TRMNL-Client".to_string();
+            settings.device_name = "Делюги".to_string();
         }
         if settings.theme != "dark" {
             settings.theme = "light".to_string();
         }
+        settings.github_repo = settings.github_repo.trim().trim_matches('/').to_string();
+        if settings.github_repo.is_empty() {
+            settings.github_repo = crate::models::default_github_repo();
+        }
+        settings.github_token = settings.github_token.trim().to_string();
 
         let mut data = self.data.lock().unwrap();
         data.settings = settings.clone();

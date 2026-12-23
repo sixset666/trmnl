@@ -2,6 +2,7 @@ mod commands;
 mod models;
 mod store;
 mod sync;
+mod updater;
 
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ use sync::{spawn_sync_worker, SyncHandle};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    updater::cleanup_old_windows_exe();
     tauri::Builder::default()
         .setup(|app| {
             let data_dir = app
@@ -40,7 +42,9 @@ pub fn run() {
             commands::update_settings,
             commands::test_connection,
             commands::sync_now,
+            commands::check_update,
+            commands::install_update,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running TRMNL Tasks");
+        .expect("error while running Делюги");
 }

@@ -4,10 +4,11 @@ use tauri::{AppHandle, State};
 
 use crate::models::{
     AppSettings, AppSnapshot, CreateTodoInput, PingResult, SyncStatus, TodoItem, TodoList,
-    UpdateTodoInput,
+    UpdateInfo, UpdateInstallResult, UpdateTodoInput,
 };
 use crate::store::LocalStore;
 use crate::sync::SyncHandle;
+use crate::updater;
 
 pub struct AppState {
     pub store: Arc<LocalStore>,
@@ -83,4 +84,20 @@ pub async fn test_connection(
 #[tauri::command]
 pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<SyncStatus, String> {
     Ok(state.sync.sync_once(&app, &state.store).await)
+}
+
+#[tauri::command]
+pub async fn check_update(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    let settings = state.store.get_settings();
+    updater::check_for_update(state.sync.http_client(), &settings).await
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    info: UpdateInfo,
+) -> Result<UpdateInstallResult, String> {
+    let settings = state.store.get_settings();
+    updater::download_and_install_update(&app, state.sync.http_client(), &settings, &info).await
 }

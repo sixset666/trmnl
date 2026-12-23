@@ -24,6 +24,10 @@ impl SyncHandle {
         }
     }
 
+    pub fn http_client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     pub fn trigger(&self) {
         self.notify.notify_one();
     }

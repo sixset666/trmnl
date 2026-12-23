@@ -84,20 +84,33 @@ pub struct AppSettings {
     pub poll_interval_sec: u64,
     pub device_name: String,
     pub theme: String,
+    #[serde(default = "default_github_repo")]
+    pub github_repo: String,
+    #[serde(default)]
+    pub github_token: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+}
+
+pub fn default_github_repo() -> String {
+    "sixset666/trmnl".to_string()
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         let device_name = if cfg!(target_os = "android") {
-            "TRMNL-Android".to_string()
+            "Делюги-Android".to_string()
         } else {
-            "TRMNL-Desktop".to_string()
+            "Делюги-ПК".to_string()
         };
         Self {
             server_url: DEFAULT_SERVER_URL.to_string(),
             poll_interval_sec: 5,
             device_name,
             theme: "light".to_string(),
+            github_repo: default_github_repo(),
+            github_token: String::new(),
+            auto_check_updates: true,
         }
     }
 }
@@ -177,4 +190,27 @@ pub struct PingResult {
     pub ok: bool,
     pub latency_ms: u64,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_name: String,
+    pub notes: String,
+    pub asset_name: Option<String>,
+    pub asset_size: u64,
+    pub download_url: Option<String>,
+    pub use_auth_header: bool,
+    pub source: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateInstallResult {
+    pub ok: bool,
+    pub mode: String,
+    pub message: String,
+    pub apk_path: Option<String>,
 }

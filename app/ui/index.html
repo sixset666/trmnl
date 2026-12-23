@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>TRMNL Tasks</title>
+  <title>Делюги</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -15,14 +15,10 @@
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-head">
         <div class="app-identity">
-          <div class="logo-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="5 12.5 10 17.5 19 7.5"></polyline>
-            </svg>
-          </div>
+          <img class="logo-img" src="logo.png" alt="Делюги" width="34" height="34" />
           <div>
-            <div class="app-title">TRMNL Tasks</div>
-            <div class="app-sub" id="deviceSubtitle">Локальные заметки</div>
+            <div class="app-title">Делюги</div>
+            <div class="app-sub" id="deviceSubtitle">v1.3.0</div>
           </div>
         </div>
         <button class="icon-btn" id="btnSettings" title="Настройки сервера и темы" aria-label="Настройки">
@@ -109,6 +105,14 @@
 
     <!-- Центральная область: список задач -->
     <main class="main-pane" id="mainPane">
+      <div class="update-banner" id="updateBanner" style="display:none;">
+        <span class="update-banner-text" id="updateBannerText">Доступно обновление</span>
+        <div class="update-banner-actions">
+          <button type="button" class="btn-primary btn-xs" id="btnBannerInstall">Обновить</button>
+          <button type="button" class="icon-btn btn-xs-icon" id="btnBannerClose" aria-label="Скрыть">✕</button>
+        </div>
+      </div>
+
       <header class="view-header">
         <button class="icon-btn mobile-only" id="btnMenu" aria-label="Меню">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
@@ -300,6 +304,33 @@
             <option value="light">Светлая (чистая бумага)</option>
             <option value="dark">Тёмная (графит)</option>
           </select>
+        </div>
+
+        <div class="settings-divider"></div>
+        <div class="settings-section-title">Обновления (GitHub Releases)</div>
+
+        <div class="field">
+          <label for="setGithubRepo">Репозиторий</label>
+          <input id="setGithubRepo" type="text" placeholder="sixset666/trmnl" />
+        </div>
+
+        <div class="field">
+          <label for="setGithubToken">GitHub Token (необязательно)</label>
+          <input id="setGithubToken" type="password" placeholder="Нужен только вне локальной сети для private-репо" />
+          <div class="field-hint">В домашней сети обновления идут через локальный сервер TRMNL автоматически.</div>
+        </div>
+
+        <label class="check-row">
+          <input id="setAutoCheck" type="checkbox" checked />
+          <span>Проверять обновления при запуске</span>
+        </label>
+
+        <div class="update-box">
+          <div class="update-status-line" id="updateStatusLine">Текущая версия: v1.3.0</div>
+          <div class="field-row">
+            <button type="button" class="btn-secondary" id="btnCheckUpdate">Проверить</button>
+            <button type="button" class="btn-primary" id="btnInstallUpdate" style="display:none;">Установить</button>
+          </div>
         </div>
 
         <div class="modal-foot">

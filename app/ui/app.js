@@ -18,11 +18,20 @@
   ];
 
   let state = {
-    settings: { server_url: "http://192.168.100.64:8090", poll_interval_sec: 5, device_name: "TRMNL", theme: "light" },
+    settings: {
+      server_url: "http://192.168.100.64:8090",
+      poll_interval_sec: 5,
+      device_name: "Делюги",
+      theme: "light",
+      github_repo: "sixset666/trmnl",
+      github_token: "",
+      auto_check_updates: true,
+    },
     lists: [],
     todos: [],
     sync_status: { online: false, syncing: false, pending_count: 0, last_sync_ms: null, last_error: null, server_url: "" },
   };
+  let latestUpdateInfo = null;
   let activeView = "my_day";
   let selectedTodoId = null;
   let searchQuery = "";
@@ -510,8 +519,90 @@
     $("setPollInterval").value = state.settings.poll_interval_sec || 5;
     $("setDeviceName").value = state.settings.device_name || "";
     $("setTheme").value = state.settings.theme || "light";
+    $("setGithubRepo").value = state.settings.github_repo || "sixset666/trmnl";
+    $("setGithubToken").value = state.settings.github_token || "";
+    $("setAutoCheck").checked = state.settings.auto_check_updates !== false;
     $("testConnResult").textContent = "Телефон и ПК должны быть в одной Wi-Fi сети с сервером.";
+    renderUpdateUi();
     $("settingsModal").classList.add("open");
+  }
+
+  function renderUpdateUi() {
+    const line = $("updateStatusLine");
+    const installBtn = $("btnInstallUpdate");
+    const banner = $("updateBanner");
+    if (!latestUpdateInfo) {
+      line.textContent = "Текущая версия: v1.3.0";
+      installBtn.style.display = "none";
+      banner.style.display = "none";
+      return;
+    }
+    if (latestUpdateInfo.has_update) {
+      const mb = latestUpdateInfo.asset_size ? ` (${(latestUpdateInfo.asset_size / 1048576).toFixed(1)} МБ)` : "";
+      line.textContent = `Доступна новая версия: v${latestUpdateInfo.latest_version}${mb}`;
+      installBtn.style.display = latestUpdateInfo.download_url ? "inline-flex" : "none";
+      installBtn.textContent = `Установить v${latestUpdateInfo.latest_version}`;
+      $("updateBannerText").textContent = `Доступна версия Делюги v${latestUpdateInfo.latest_version}${mb}`;
+      banner.style.display = "flex";
+    } else {
+      line.textContent = `У вас актуальная версия (v${latestUpdateInfo.current_version})`;
+      installBtn.style.display = "none";
+      banner.style.display = "none";
+    }
+  }
+
+  async function runCheckUpdate(silent = false) {
+    if (!invoke) return;
+    if (!silent) {
+      $("updateStatusLine").textContent = "Проверка обновлений…";
+    }
+    try {
+      const info = await invoke("check_update");
+      latestUpdateInfo = info;
+      renderUpdateUi();
+      if (!silent) {
+        if (info.has_update) {
+          showToast(`Найдено обновление v${info.latest_version}`);
+        } else {
+          showToast(`Актуальная версия v${info.current_version}`);
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        $("updateStatusLine").textContent = String(err);
+      }
+    }
+  }
+
+  async function runInstallUpdate() {
+    if (!invoke || !latestUpdateInfo || !latestUpdateInfo.has_update) return;
+    const btn = $("btnInstallUpdate");
+    const bBtn = $("btnBannerInstall");
+    btn.disabled = true;
+    bBtn.disabled = true;
+    btn.textContent = "Загрузка…";
+    bBtn.textContent = "Загрузка…";
+    $("updateStatusLine").textContent = "Скачивание обновления…";
+    try {
+      const res = await invoke("install_update", { info: latestUpdateInfo });
+      $("updateStatusLine").textContent = res.message;
+      showToast(res.message);
+      if (res.mode === "android_apk" && res.apk_path && window.DelugiAndroid?.installApk) {
+        const status = window.DelugiAndroid.installApk(res.apk_path);
+        if (status === "permission_required") {
+          showToast("Разрешите установку для «Делюги» и нажмите Обновить ещё раз");
+          $("updateStatusLine").textContent = "Нужно разрешение на установку из этого источника";
+        }
+      }
+    } catch (err) {
+      $("updateStatusLine").textContent = String(err);
+      showToast(String(err));
+    } finally {
+      btn.disabled = false;
+      bBtn.disabled = false;
+      btn.textContent = latestUpdateInfo?.latest_version ? `Установить v${latestUpdateInfo.latest_version}` : "Установить";
+      bBtn.textContent = "Обновить";
+    }
   }
 
   function closeSettings() {
@@ -713,8 +804,11 @@
           settings: {
             server_url: $("setServerUrl").value.trim(),
             poll_interval_sec: Number($("setPollInterval").value) || 5,
-            device_name: $("setDeviceName").value.trim() || "TRMNL-Client",
+            device_name: $("setDeviceName").value.trim() || "Делюги",
             theme: $("setTheme").value,
+            github_repo: $("setGithubRepo").value.trim() || "sixset666/trmnl",
+            github_token: $("setGithubToken").value.trim(),
+            auto_check_updates: $("setAutoCheck").checked,
           },
         });
         state.settings = saved;
@@ -725,6 +819,14 @@
       } catch (err) {
         showToast(String(err));
       }
+    });
+
+    // Обновления
+    $("btnCheckUpdate").addEventListener("click", () => runCheckUpdate(false));
+    $("btnInstallUpdate").addEventListener("click", runInstallUpdate);
+    $("btnBannerInstall").addEventListener("click", runInstallUpdate);
+    $("btnBannerClose").addEventListener("click", () => {
+      $("updateBanner").style.display = "none";
     });
   }
 
@@ -747,6 +849,10 @@
           renderAll();
         }
       });
+    }
+
+    if (state.settings?.auto_check_updates !== false) {
+      setTimeout(() => runCheckUpdate(true), 2000);
     }
   }
 

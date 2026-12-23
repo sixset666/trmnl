@@ -307,7 +307,6 @@
     else if (entry.direction === "WEB") dirClass = "web";
     else if (entry.direction === "SYNC") dirClass = "sync";
     else if (entry.direction === "MCP") dirClass = "mcp";
-    else if (entry.direction === "AI") dirClass = "ai";
     return (
       `<span class="log-time">[${entry.time}]</span> ` +
       `<span class="log-dir ${dirClass}">${entry.direction}</span> ` +
@@ -351,7 +350,7 @@
       renderWeather(state);
       render2FA(state);
       renderDevice(state.device);
-      renderAiConfig(state);
+      renderMcpSettings(state);
       renderLogs(state.logs || []);
       if (reloadImg || state.frame_hash !== lastFrameHash) {
         reloadFrame(state.frame_hash, state.refresh_mode, reloadImg && lastFrameHash !== null);
@@ -527,23 +526,16 @@
     });
 
     setupImportModal();
-    setupAiAndMcp();
+    setupMcpPanel();
   }
 
-  // ---------- AI & MCP панель ----------
+  // ---------- MCP панель ----------
   let mcpInfoCache = null;
 
-  function renderAiConfig(state) {
-    const cfg = state.ai_config || {};
-    if ($("aiProvider") && document.activeElement !== $("aiProvider")) {
-      $("aiProvider").value = cfg.provider || "openai_compat";
-      $("aiBaseUrl").value = cfg.base_url || "http://127.0.0.1:11434/v1";
-      $("aiModel").value = cfg.model || "";
-      $("aiAllow2fa").checked = !!cfg.allow_mcp_2fa_codes;
-      $("aiKeyHint").textContent = cfg.has_api_key
-        ? `Сохранён ключ: ${cfg.api_key_masked} (оставьте поле пустым, чтобы не менять)`
-        : "Ключ не задан (для локальной Ollama не требуется).";
-      $("aiBaseUrl").style.display = cfg.provider === "gemini" ? "none" : "block";
+  function renderMcpSettings(state) {
+    const cfg = state.mcp_settings || {};
+    if ($("mcpAllow2fa")) {
+      $("mcpAllow2fa").checked = !!cfg.allow_2fa_codes;
     }
     if ($("mcpHttpUrl") && state.mcp_url) {
       $("mcpHttpUrl").textContent = state.mcp_url;
@@ -575,20 +567,26 @@
     }
   }
 
-  function setupAiAndMcp() {
+  function setupMcpPanel() {
     loadMcpInfo();
-
-    $("aiProvider").addEventListener("change", () => {
-      const isGem = $("aiProvider").value === "gemini";
-      $("aiBaseUrl").style.display = isGem ? "none" : "block";
-      if (isGem && !$("aiModel").value) $("aiModel").value = "gemini-2.5-flash";
-    });
 
     $("btnCopyMcpHttp").addEventListener("click", () => {
       if (mcpInfoCache?.http_config) copyJson(mcpInfoCache.http_config, "HTTP конфиг MCP скопирован");
     });
     $("btnCopyMcpStdio").addEventListener("click", () => {
       if (mcpInfoCache?.stdio_config) copyJson(mcpInfoCache.stdio_config, "stdio конфиг MCP скопирован");
+    });
+
+    $("mcpAllow2fa").addEventListener("change", async () => {
+      try {
+        await api("/api/mcp/settings", {
+          method: "POST",
+          body: JSON.stringify({ allow_2fa_codes: $("mcpAllow2fa").checked }),
+        });
+        showToast($("mcpAllow2fa").checked ? "Чтение 2FA кодов через MCP разрешено" : "Чтение 2FA кодов через MCP выключено");
+      } catch (err) {
+        showToast(err.message, true);
+      }
     });
 
     $("btnTestAgentScreen").addEventListener("click", async () => {
@@ -599,9 +597,9 @@
         await api("/api/agent/screen", {
           method: "POST",
           body: JSON.stringify({
-            title: "УТРЕННИЙ БРИФИНГ",
-            subtitle: `Тест экрана агента • ${st.weather?.city || "Москва"}`,
-            source: "MCP DEMO",
+            title: "MCP ЭКРАН",
+            subtitle: `Тест вывода из IDE • ${st.weather?.city || "Москва"}`,
+            source: "MCP TEST",
             ttl_sec: 120,
             switch_now: true,
             blocks: [
@@ -621,72 +619,12 @@
                   : [{ text: "Все задачи выполнены!", done: true }],
               },
             ],
-            footer_note: "Подключите ИИ-агент к /mcp и вызывайте push_agent_screen",
+            footer_note: "Подключите IDE к /mcp и вызывайте push_agent_screen",
           }),
         });
-        showToast("Брифинг выведен на экран [5] Агент");
+        showToast("Тест выведен на экран [5] MCP");
       } catch (err) {
         showToast(err.message, true);
-      }
-    });
-
-    $("aiCommandForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const prompt = $("aiCommandInput").value.trim();
-      if (!prompt) return;
-      $("aiCommandResult").textContent = "Выполняю…";
-      try {
-        const res = await api("/api/ai/command", {
-          method: "POST",
-          body: JSON.stringify({ prompt }),
-        });
-        const acts = (res.actions || []).map((a) => a.tool).join(", ");
-        $("aiCommandResult").textContent = `${res.reply}${acts ? ` [${acts}]` : ""}`;
-        $("aiCommandInput").value = "";
-        await loadState(false);
-      } catch (err) {
-        $("aiCommandResult").textContent = err.message;
-      }
-    });
-
-    $("aiConfigForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const newKey = $("aiApiKey").value.trim();
-      try {
-        await api("/api/ai/config", {
-          method: "POST",
-          body: JSON.stringify({
-            provider: $("aiProvider").value,
-            base_url: $("aiBaseUrl").value.trim(),
-            model: $("aiModel").value.trim(),
-            api_key: newKey,
-            keep_api_key: !newKey,
-            allow_mcp_2fa_codes: $("aiAllow2fa").checked,
-          }),
-        });
-        $("aiApiKey").value = "";
-        showToast("Настройки AI сохранены");
-        await loadState(false);
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
-
-    $("btnTestAi").addEventListener("click", async () => {
-      $("aiTestResult").textContent = "Проверка LLM…";
-      try {
-        const res = await api("/api/ai/test", {
-          method: "POST",
-          body: JSON.stringify({
-            provider: $("aiProvider").value,
-            base_url: $("aiBaseUrl").value.trim(),
-            model: $("aiModel").value.trim(),
-            api_key: $("aiApiKey").value.trim() || undefined,
-          }),
-        });
-        $("aiTestResult").textContent = `OK: ${res.model} ответила «${res.reply}»`;
-      } catch (err) {
-        $("aiTestResult").textContent = `Ошибка: ${err.message}`;
       }
     });
   }

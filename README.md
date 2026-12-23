@@ -29,7 +29,7 @@ python run.py
 | `Ctrl+Alt+2` | Экран «Погода» |
 | `Ctrl+Alt+3` | Экран «2FA» (автоскрытие через 60 сек, настраивается) |
 | `Ctrl+Alt+4` | Экран «Обзор» (часы + погода + топ-5 задач + статус ESP32) |
-| `Ctrl+Alt+5` | Экран «Агент» (кастомные брифинги, таблицы, метрики от MCP / AI) |
+| `Ctrl+Alt+5` | Экран «MCP» (кастомные сводки, таблицы и метрики из вашей IDE) |
 | `Ctrl+Alt+→` / `←` | Следующий / предыдущий экран |
 | `Ctrl+Alt+R` | Полное обновление с очисткой E-Ink |
 
@@ -97,10 +97,10 @@ npx tauri android build --apk --target aarch64
 
 ---
 
-## 5. Встроенный MCP-сервер и AI-шлюз
+## 5. Встроенный MCP-сервер (для IDE)
 
-В сервер TRMNL встроен полноценный **MCP-сервер** (`Streamable HTTP` на `http://<LAN_IP>:8090/mcp` + stdio-мост `mcp_stdio.py`):
-- **17 инструментов**: управление задачами (`list_tasks`, `create_task`, `update_task`, `delete_task`, `add_task_step`, `list_todo_lists`, `create_todo_list`), экраном (`switch_screen`, `set_todo_display_filter`, `push_agent_screen`, `get_screen_snapshot`), погодой (`get_weather`, `set_weather_city`), устройством (`get_device_status`) и безопасным 2FA (`list_2fa_services` без секретов, `flash_2fa_on_screen` на N секунд, и защищённый `get_2fa_code`).
+В сервер TRMNL встроен чистый **MCP-сервер** (`Streamable HTTP` на `http://127.0.0.1:8090/mcp` + stdio-мост `mcp_stdio.py`) — без встроенных LLM и лишних API-ключей, только прямое управление задачами и 7.5" экраном из вашей IDE:
+- **17 инструментов**: задачи (`list_tasks`, `create_task`, `update_task`, `delete_task`, `add_task_step`, `list_todo_lists`, `create_todo_list`), экран (`switch_screen`, `set_todo_display_filter`, `push_agent_screen`, `get_screen_snapshot`), погода (`get_weather`, `set_weather_city`), устройство (`get_device_status`) и безопасный 2FA (`list_2fa_services` без секретов, `flash_2fa_on_screen` на N секунд, и защищённый `get_2fa_code` — по умолчанию выключен).
 - **3 ресурса**: `trmnl://tasks/my-day`, `trmnl://weather/current`, `trmnl://device/status`.
 - **2 промпта**: `morning_briefing`, `triage_tasks`.
 
@@ -127,12 +127,7 @@ npx tauri android build --apk --target aarch64
   }
 }
 ```
-*(Готовые конфиги для копирования в один клик доступны во вкладке **AI & MCP** веб-панели.)*
-
-### AI-шлюз (кнопки `AI разбор`, `Разбить на шаги`, `Агент Ctrl+K`)
-Настраивается во вкладке **AI & MCP** веб-панели — поддерживаются **OpenAI-совместимый API** (локальная Ollama `http://127.0.0.1:11434/v1`, LM Studio, OpenAI, OpenRouter, DeepSeek) и **Google Gemini API**. Ключ хранится только на сервере, не в APK.
-
-Даже без запущенной LLM кнопки `AI разбор` и `Агент` работают в локальном эвристическом режиме (понимают «сегодня», «завтра», «важно», переключение экранов, добавление задач и вывод текста на `[5] Агент`).
+*(Готовые конфиги для копирования в один клик доступны во вкладке **MCP** веб-панели.)*
 
 ---
 

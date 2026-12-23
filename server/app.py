@@ -13,12 +13,6 @@ from flask import Flask, Response, jsonify, render_template, request, stream_wit
 from flask_cors import CORS
 import requests
 
-from .ai_gateway import (
-    breakdown_task_steps,
-    parse_tasks_from_text,
-    run_agent_command,
-    test_ai_connection,
-)
 from .config import (
     BASE_DIR,
     DEFAULT_PORT,
@@ -245,7 +239,7 @@ class TRMNLService:
             "totp_auto_hide_left": auto_hide_left,
             "device": snap.get("device") or {},
             "agent_screen": snap.get("agent_screen") or {},
-            "ai_config": self.storage.get_ai_config(mask_key=True),
+            "mcp_settings": self.storage.get_mcp_settings(),
             "mcp_url": f"http://{self.lan_ip}:{self.port}/mcp",
             "server_lan_ip": self.lan_ip,
             "server_lan_url": f"http://{self.lan_ip}:{self.port}",
@@ -666,7 +660,16 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
     def api_mcp_info() -> Response:
         return jsonify({"ok": True, **build_mcp_info(f"http://{service.lan_ip}:{service.port}", str(BASE_DIR))})
 
-    # ---------- Экран [5] АГЕНТ и AI-шлюз ----------
+    @app.route("/api/mcp/settings", methods=["GET", "POST"])
+    def api_mcp_settings() -> Response:
+        if request.method == "GET":
+            return jsonify({"ok": True, "settings": service.storage.get_mcp_settings()})
+        body = request.get_json(silent=True) or {}
+        settings = service.storage.set_mcp_settings(body)
+        service.log("WEB", "POST", "/api/mcp/settings", 200, f"allow_2fa_codes={settings['allow_2fa_codes']}")
+        return jsonify({"ok": True, "settings": settings})
+
+    # ---------- Экран [5] MCP ----------
     @app.route("/api/agent/screen", methods=["POST"])
     def api_agent_screen() -> Response:
         body = request.get_json(silent=True) or {}
@@ -677,81 +680,6 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
         else:
             frame = service.rebuild_frame(refresh_mode="partial", notify=True, push=service.storage.get_active_mode() == "agent")
         return jsonify({"ok": True, "screen": screen, "active_mode": frame.mode, "frame_hash": frame.frame_hash})
-
-    @app.route("/api/ai/config", methods=["GET", "POST"])
-    def api_ai_config() -> Response:
-        if request.method == "GET":
-            return jsonify({"ok": True, "config": service.storage.get_ai_config(mask_key=True)})
-        body = request.get_json(silent=True) or {}
-        try:
-            cfg = service.storage.set_ai_config(body)
-        except ValueError as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
-        service.log("WEB", "POST", "/api/ai/config", 200, f"provider={cfg['provider']} model={cfg['model']}")
-        return jsonify({"ok": True, "config": cfg})
-
-    @app.route("/api/ai/test", methods=["POST"])
-    def api_ai_test() -> Response:
-        body = request.get_json(silent=True) or {}
-        cfg = service.storage.get_ai_config(mask_key=False)
-        for key in ("provider", "base_url", "model"):
-            if body.get(key):
-                cfg[key] = str(body[key]).strip()
-        if body.get("api_key"):
-            cfg["api_key"] = str(body["api_key"]).strip()
-        res = test_ai_connection(cfg)
-        return jsonify(res), (200 if res.get("ok") else 400)
-
-    @app.route("/api/ai/parse-tasks", methods=["POST"])
-    def api_ai_parse_tasks() -> Response:
-        body = request.get_json(silent=True) or {}
-        text = str(body.get("text") or "")
-        auto_create = bool(body.get("auto_create", False))
-        try:
-            res = parse_tasks_from_text(text, service.storage.list_todo_lists(), service.storage.get_ai_config(mask_key=False))
-        except ValueError as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
-        created = []
-        if auto_create:
-            for t in res.get("tasks") or []:
-                created.append(
-                    service.todos.add_todo(
-                        t["text"],
-                        list_id=t.get("list_id") or "tasks",
-                        important=bool(t.get("important", False)),
-                        my_day=bool(t.get("my_day", True)),
-                        due_date=t.get("due_date"),
-                        note=t.get("note") or "",
-                    )
-                )
-            if created:
-                service.rebuild_frame(refresh_mode="partial", notify=True, push=True)
-        res["created"] = created
-        service.log("AI", "POST", "/api/ai/parse-tasks", 200, f"tasks={len(res.get('tasks') or [])} llm={res.get('used_llm')}")
-        return jsonify(res)
-
-    @app.route("/api/ai/breakdown-steps", methods=["POST"])
-    def api_ai_breakdown_steps() -> Response:
-        body = request.get_json(silent=True) or {}
-        text = str(body.get("text") or "")
-        note = str(body.get("note") or "")
-        try:
-            res = breakdown_task_steps(text, note, service.storage.get_ai_config(mask_key=False))
-        except ValueError as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
-        service.log("AI", "POST", "/api/ai/breakdown-steps", 200 if res.get("ok") else 400, f"steps={len(res.get('steps') or [])}")
-        return jsonify(res), (200 if res.get("ok") else 400)
-
-    @app.route("/api/ai/command", methods=["POST"])
-    def api_ai_command() -> Response:
-        body = request.get_json(silent=True) or {}
-        prompt = str(body.get("prompt") or "")
-        try:
-            res = run_agent_command(prompt, service)
-        except ValueError as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
-        service.log("AI", "POST", "/api/ai/command", 200, f"actions={len(res.get('actions') or [])} llm={res.get('used_llm')}")
-        return jsonify(res)
 
     @app.route("/api/2fa/<account_id>", methods=["DELETE"])
     def api_2fa_delete(account_id: str) -> Response:

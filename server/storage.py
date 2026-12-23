@@ -231,15 +231,15 @@ def default_state() -> dict[str, Any]:
         },
         "totp_auto_hide_sec": 60,
         "agent_screen": {
-            "title": "АГЕНТ TRMNL",
-            "subtitle": "Готов к приёму сводок через MCP",
+            "title": "MCP ЭКРАН",
+            "subtitle": "Управление из вашей IDE через /mcp",
             "source": "MCP",
             "blocks": [
                 {
                     "type": "metrics",
                     "items": [
                         {"label": "ЭНДПОИНТ", "value": "/mcp"},
-                        {"label": "ИНСТРУМЕНТЫ", "value": "14"},
+                        {"label": "ИНСТРУМЕНТЫ", "value": "17"},
                         {"label": "РЕСУРСЫ", "value": "3"},
                     ],
                 },
@@ -247,22 +247,18 @@ def default_state() -> dict[str, Any]:
                     "type": "list",
                     "title": "Что можно вывести сюда",
                     "items": [
-                        "Утренний брифинг по погоде и задачам",
-                        "Статус сборок, серверов или деплоя",
-                        "Таблицу, чек-лист или заметку от ИИ-агента",
+                        "Сводку по погоде и задачам из IDE",
+                        "Статус сборок, тестов или деплоя",
+                        "Таблицу, чек-лист или текстовую заметку",
                     ],
                 },
             ],
-            "footer_note": "Подключите http://<LAN_IP>:8090/mcp к вашему ИИ-агенту",
+            "footer_note": "Подключите http://127.0.0.1:8090/mcp к вашей IDE",
             "updated_at": _now_iso(),
             "expires_at": None,
         },
-        "ai_config": {
-            "provider": "openai_compat",
-            "base_url": "http://127.0.0.1:11434/v1",
-            "api_key": "",
-            "model": "qwen2.5:7b",
-            "allow_mcp_2fa_codes": False,
+        "mcp_settings": {
+            "allow_2fa_codes": False,
         },
         "totp_accounts": [
             {
@@ -368,15 +364,16 @@ class Storage:
         if not isinstance(raw.get("agent_screen"), dict):
             raw["agent_screen"] = deepcopy(default_state()["agent_screen"])
             changed = True
-        if not isinstance(raw.get("ai_config"), dict):
-            raw["ai_config"] = deepcopy(default_state()["ai_config"])
+        old_ai = raw.pop("ai_config", None)
+        if old_ai is not None:
             changed = True
-        else:
-            def_ai = default_state()["ai_config"]
-            for k, v in def_ai.items():
-                if k not in raw["ai_config"]:
-                    raw["ai_config"][k] = v
-                    changed = True
+        if not isinstance(raw.get("mcp_settings"), dict):
+            allow_2fa = bool(old_ai.get("allow_mcp_2fa_codes", False)) if isinstance(old_ai, dict) else False
+            raw["mcp_settings"] = {"allow_2fa_codes": allow_2fa}
+            changed = True
+        elif "allow_2fa_codes" not in raw["mcp_settings"]:
+            raw["mcp_settings"]["allow_2fa_codes"] = False
+            changed = True
         return changed
 
     def _load(self) -> None:
@@ -901,43 +898,20 @@ class Storage:
             self._save_unlocked()
         return deepcopy(screen)
 
-    # --- Конфигурация AI-шлюза ---
-    def get_ai_config(self, *, mask_key: bool = False) -> dict[str, Any]:
+    # --- Настройки MCP ---
+    def get_mcp_settings(self) -> dict[str, Any]:
         with self._lock:
-            cfg = deepcopy(self._state.get("ai_config") or default_state()["ai_config"])
-        if mask_key:
-            raw_key = str(cfg.get("api_key") or "")
-            cfg["has_api_key"] = bool(raw_key)
-            cfg["api_key_masked"] = (raw_key[:4] + "…" + raw_key[-4:]) if len(raw_key) > 10 else ("••••" if raw_key else "")
-            cfg.pop("api_key", None)
-        return cfg
+            cfg = self._state.get("mcp_settings") or {}
+            return {"allow_2fa_codes": bool(cfg.get("allow_2fa_codes", False))}
 
-    def set_ai_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+    def set_mcp_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            cfg = dict(self._state.get("ai_config") or default_state()["ai_config"])
-            provider = str(patch.get("provider") or cfg.get("provider") or "openai_compat").strip()
-            if provider not in ("openai_compat", "gemini"):
-                raise ValueError("Неизвестный провайдер LLM (ожидается openai_compat или gemini)")
-            cfg["provider"] = provider
-
-            if "base_url" in patch:
-                cfg["base_url"] = str(patch.get("base_url") or "").strip().rstrip("/")
-            if "model" in patch:
-                cfg["model"] = str(patch.get("model") or "").strip()
-            if "allow_mcp_2fa_codes" in patch:
-                cfg["allow_mcp_2fa_codes"] = bool(patch.get("allow_mcp_2fa_codes"))
-
-            keep_key = bool(patch.get("keep_api_key", False))
-            if "api_key" in patch:
-                new_key = str(patch.get("api_key") or "").strip()
-                if new_key:
-                    cfg["api_key"] = new_key
-                elif not keep_key:
-                    cfg["api_key"] = ""
-
-            self._state["ai_config"] = cfg
+            cfg = dict(self._state.get("mcp_settings") or {"allow_2fa_codes": False})
+            if "allow_2fa_codes" in patch:
+                cfg["allow_2fa_codes"] = bool(patch.get("allow_2fa_codes"))
+            self._state["mcp_settings"] = cfg
             self._save_unlocked()
-        return self.get_ai_config(mask_key=True)
+            return deepcopy(cfg)
 
     # --- Статус ESP32 ---
     def update_device(self, payload: dict[str, Any], remote_ip: str | None = None) -> dict[str, Any]:

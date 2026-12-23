@@ -182,7 +182,6 @@
     $("chipDueCustomWrap").classList.toggle("active", !!custom);
     $("chipDueLabel").textContent = custom ? formatDatePretty(quickOpts.due_date) : "Срок";
     $("btnQuickSubmit").disabled = !$("quickAddInput").value.trim();
-    if ($("btnAiParse")) $("btnAiParse").disabled = !$("quickAddInput").value.trim();
   }
 
   function createTaskCard(todo) {
@@ -725,111 +724,6 @@
         renderSyncStatus();
       } catch (err) {
         showToast(String(err));
-      }
-    });
-
-    // AI разбор строки в несколько задач
-    $("btnAiParse").addEventListener("click", async () => {
-      const text = $("quickAddInput").value.trim();
-      if (!text || !invoke) return;
-      const btn = $("btnAiParse");
-      btn.disabled = true;
-      btn.textContent = "Разбор…";
-      try {
-        const res = await invoke("ai_parse_tasks", { text });
-        const created = res.created || [];
-        if (created.length) {
-          $("quickAddInput").value = "";
-          await refreshFromBackend();
-          showToast(`Добавлено задач: ${created.length}${res.used_llm ? " (AI)" : " (локально)"}`);
-        } else {
-          showToast("Не удалось выделить задачи");
-        }
-      } catch (err) {
-        showToast(String(err));
-      } finally {
-        btn.textContent = "AI разбор";
-        renderQuickChips();
-      }
-    });
-
-    // Разбить задачу на шаги
-    $("btnAiBreakdown").addEventListener("click", async () => {
-      const todo = state.todos.find((t) => t.id === selectedTodoId);
-      if (!todo || !invoke) return;
-      const btn = $("btnAiBreakdown");
-      btn.disabled = true;
-      btn.textContent = "Думаю…";
-      try {
-        const res = await invoke("ai_breakdown_steps", { text: todo.text, note: todo.note || "" });
-        const newSteps = (res.steps || []).map((txt, i) => ({
-          id: `step-${Date.now().toString(36)}-${i}`,
-          text: txt,
-          done: false,
-        }));
-        if (newSteps.length) {
-          await updateTodo({ id: todo.id, steps: [...(todo.steps || []), ...newSteps] });
-          showToast(`Добавлено шагов: ${newSteps.length}`);
-        }
-      } catch (err) {
-        showToast(String(err));
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Разбить на шаги";
-      }
-    });
-
-    // Командная палитра агента (Ctrl+K)
-    const openAgent = () => {
-      $("agentModal").classList.add("open");
-      $("agentInput").focus();
-    };
-    const closeAgent = () => {
-      $("agentModal").classList.remove("open");
-    };
-    $("btnOpenAgent").addEventListener("click", openAgent);
-    $("btnCloseAgent").addEventListener("click", closeAgent);
-    $("agentModal").addEventListener("click", (e) => {
-      if (e.target === $("agentModal")) closeAgent();
-    });
-    document.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        openAgent();
-      } else if (e.key === "Escape") {
-        closeAgent();
-        closeSettings();
-      }
-    });
-
-    $("agentForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const prompt = $("agentInput").value.trim();
-      if (!prompt || !invoke) return;
-      const btn = $("btnAgentRun");
-      const box = $("agentReplyBox");
-      btn.disabled = true;
-      box.style.display = "block";
-      box.textContent = "Выполняю команду…";
-      try {
-        const res = await invoke("ai_command", { prompt });
-        const acts = (res.actions || []).map((a) => a.tool).join(", ");
-        box.innerHTML = "";
-        const txt = document.createElement("div");
-        txt.textContent = res.reply || "Готово.";
-        box.appendChild(txt);
-        if (acts) {
-          const actLine = document.createElement("div");
-          actLine.className = "agent-actions";
-          actLine.textContent = `Вызвано: ${acts}`;
-          box.appendChild(actLine);
-        }
-        $("agentInput").value = "";
-        await refreshFromBackend();
-      } catch (err) {
-        box.textContent = String(err);
-      } finally {
-        btn.disabled = false;
       }
     });
   }

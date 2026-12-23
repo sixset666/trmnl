@@ -506,13 +506,13 @@ def _dispatch_tool(service: Any, name: str, args: dict[str, Any]) -> dict[str, A
         return _text_result({"ok": True, "active_mode": frame.mode, "auto_hide_sec": dur, "frame_hash": frame.frame_hash})
 
     if name == "get_2fa_code":
-        ai_cfg = service.storage.get_ai_config(mask_key=False)
-        if not ai_cfg.get("allow_mcp_2fa_codes"):
+        mcp_cfg = service.storage.get_mcp_settings()
+        if not mcp_cfg.get("allow_2fa_codes"):
             return _text_result(
                 {
                     "ok": False,
                     "error": "Чтение 2FA кодов через MCP запрещено настройками безопасности. "
-                    "Используйте flash_2fa_on_screen или включите 'Разрешить MCP читать коды 2FA' во вкладке AI & MCP.",
+                    "Используйте flash_2fa_on_screen или включите 'Разрешить MCP читать коды 2FA' во вкладке «MCP».",
                 },
                 is_error=True,
             )

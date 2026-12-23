@@ -4,10 +4,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
-use crate::models::{
-    AiCommandResult, AiParseResult, AiStepsResult, PingResult, SyncRequest, SyncResponse,
-    SyncStatus,
-};
+use crate::models::{PingResult, SyncRequest, SyncResponse, SyncStatus};
 use crate::store::LocalStore;
 
 #[derive(Clone)]
@@ -153,63 +150,6 @@ impl SyncHandle {
                 st
             }
         }
-    }
-
-    pub async fn ai_parse_tasks(&self, server_url: &str, text: &str) -> Result<AiParseResult, String> {
-        let base = server_url.trim().trim_end_matches('/');
-        let resp = self
-            .client
-            .post(format!("{base}/api/ai/parse-tasks"))
-            .timeout(Duration::from_secs(25))
-            .json(&serde_json::json!({ "text": text, "auto_create": false }))
-            .send()
-            .await
-            .map_err(|e| format!("Сервер TRMNL недоступен: {e}"))?;
-        let parsed = resp
-            .json::<AiParseResult>()
-            .await
-            .map_err(|e| format!("Ошибка ответа сервера: {e}"))?;
-        Ok(parsed)
-    }
-
-    pub async fn ai_breakdown_steps(
-        &self,
-        server_url: &str,
-        text: &str,
-        note: &str,
-    ) -> Result<AiStepsResult, String> {
-        let base = server_url.trim().trim_end_matches('/');
-        let resp = self
-            .client
-            .post(format!("{base}/api/ai/breakdown-steps"))
-            .timeout(Duration::from_secs(25))
-            .json(&serde_json::json!({ "text": text, "note": note }))
-            .send()
-            .await
-            .map_err(|e| format!("Сервер TRMNL недоступен: {e}"))?;
-        let parsed = resp
-            .json::<AiStepsResult>()
-            .await
-            .map_err(|e| format!("Ошибка ответа сервера: {e}"))?;
-        if !parsed.ok {
-            return Err(parsed.error.unwrap_or_else(|| "Не удалось разбить задачу".to_string()));
-        }
-        Ok(parsed)
-    }
-
-    pub async fn ai_command(&self, server_url: &str, prompt: &str) -> Result<AiCommandResult, String> {
-        let base = server_url.trim().trim_end_matches('/');
-        let resp = self
-            .client
-            .post(format!("{base}/api/ai/command"))
-            .timeout(Duration::from_secs(35))
-            .json(&serde_json::json!({ "prompt": prompt }))
-            .send()
-            .await
-            .map_err(|e| format!("Сервер TRMNL недоступен: {e}"))?;
-        resp.json::<AiCommandResult>()
-            .await
-            .map_err(|e| format!("Ошибка ответа сервера: {e}"))
     }
 }
 

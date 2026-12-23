@@ -24,7 +24,7 @@ MODE_LABELS = {
     "weather": "Погода",
     "2fa": "2FA",
     "dashboard": "Обзор",
-    "agent": "Агент",
+    "agent": "MCP",
 }
 
 # Интервалы обновления
@@ -40,7 +40,7 @@ HOTKEY_LIST = [
     {"combo": "Ctrl+Alt+2", "action": "weather", "label": "Экран «Погода»"},
     {"combo": "Ctrl+Alt+3", "action": "2fa", "label": "Экран «2FA»"},
     {"combo": "Ctrl+Alt+4", "action": "dashboard", "label": "Экран «Обзор»"},
-    {"combo": "Ctrl+Alt+5", "action": "agent", "label": "Экран «Агент»"},
+    {"combo": "Ctrl+Alt+5", "action": "agent", "label": "Экран «MCP»"},
     {"combo": "Ctrl+Alt+→", "action": "next", "label": "Следующий экран"},
     {"combo": "Ctrl+Alt+←", "action": "prev", "label": "Предыдущий экран"},
     {"combo": "Ctrl+Alt+R", "action": "refresh", "label": "Полное обновление (очистка)"},

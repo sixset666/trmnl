@@ -40,9 +40,6 @@ pub fn run() {
             commands::update_settings,
             commands::test_connection,
             commands::sync_now,
-            commands::ai_parse_tasks,
-            commands::ai_breakdown_steps,
-            commands::ai_command,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TRMNL Tasks");

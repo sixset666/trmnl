@@ -31,7 +31,7 @@
           <button class="btn-mode" data-mode="weather"><span class="kbd">2</span> Погода</button>
           <button class="btn-mode" data-mode="2fa"><span class="kbd">3</span> 2FA</button>
           <button class="btn-mode" data-mode="dashboard"><span class="kbd">4</span> Обзор</button>
-          <button class="btn-mode" data-mode="agent"><span class="kbd">5</span> Агент</button>
+          <button class="btn-mode" data-mode="agent"><span class="kbd">5</span> MCP</button>
         </div>
         <div class="toolbar-actions">
           <button id="btnRefresh" class="btn btn-secondary" title="Полное обновление с очисткой E-Ink (Ctrl+Alt+R)">⟳ Очистить</button>
@@ -73,7 +73,7 @@
         <button class="tab" data-tab="weather">Погода</button>
         <button class="tab" data-tab="2fa">2FA</button>
         <button class="tab" data-tab="device">ESP32</button>
-        <button class="tab" data-tab="ai">AI & MCP</button>
+        <button class="tab" data-tab="mcp">MCP</button>
       </nav>
 
       <!-- Вкладка: Задачи -->
@@ -178,62 +178,39 @@
         <div class="log-box" id="logBox"></div>
       </section>
 
-      <!-- Вкладка: AI & MCP -->
-      <section class="tab-pane" id="tab-ai">
+      <!-- Вкладка: MCP -->
+      <section class="tab-pane" id="tab-mcp">
         <div class="settings-box">
           <div class="row space-between">
-            <span class="field-label">MCP-сервер для ИИ-агента</span>
+            <span class="field-label">MCP-сервер для IDE</span>
             <span id="mcpCounts" class="todo-meta-chip">17 tools • 3 res</span>
           </div>
           <div style="margin-top: 6px; font-size: 12px;">
-            HTTP: <code id="mcpHttpUrl">http://127.0.0.1:8090/mcp</code>
+            Локально: <code>http://127.0.0.1:8090/mcp</code>
           </div>
-          <div class="row" style="margin-top: 8px;">
-            <button id="btnCopyMcpHttp" type="button" class="btn btn-secondary" style="flex:1; font-size:12px;">Копировать HTTP конфиг</button>
+          <div style="margin-top: 4px; font-size: 12px;">
+            В сети: <code id="mcpHttpUrl">http://127.0.0.1:8090/mcp</code>
+          </div>
+          <div class="row" style="margin-top: 10px;">
+            <button id="btnCopyMcpHttp" type="button" class="btn btn-primary" style="flex:1; font-size:12px;">Копировать HTTP конфиг</button>
             <button id="btnCopyMcpStdio" type="button" class="btn btn-secondary" style="flex:1; font-size:12px;">Копировать stdio конфиг</button>
           </div>
         </div>
 
-        <button id="btnTestAgentScreen" type="button" class="btn btn-secondary btn-full" style="margin-top: 0; margin-bottom: 10px;">
-          Отправить тестовый брифинг на экран [5] Агент
+        <button id="btnTestAgentScreen" type="button" class="btn btn-secondary btn-full" style="margin-top: 0; margin-bottom: 12px;">
+          Отправить тест на экран [5] MCP
         </button>
 
-        <form id="aiCommandForm" class="stack-form" style="margin-bottom: 12px;">
-          <label class="field-label" for="aiCommandInput">Быстрая команда агенту (MCP / AI)</label>
-          <div class="row">
-            <input id="aiCommandInput" type="text" placeholder="напр. покажи погоду или выведи на экран Привет!" />
-            <button type="submit" class="btn btn-primary">Выполнить</button>
-          </div>
-          <div id="aiCommandResult" class="hint-line" style="margin: 2px 0 0;"></div>
-        </form>
-
-        <form id="aiConfigForm" class="stack-form" style="border-top: 1px solid var(--border); padding-top: 12px;">
-          <label class="field-label">LLM-шлюз (для AI-кнопок на ПК и Android)</label>
-          <select id="aiProvider">
-            <option value="openai_compat">OpenAI-совместимый (Ollama / LM Studio / OpenAI)</option>
-            <option value="gemini">Google Gemini API</option>
-          </select>
-          <input id="aiBaseUrl" type="text" placeholder="http://127.0.0.1:11434/v1" />
-          <div class="row">
-            <input id="aiModel" type="text" placeholder="Модель (qwen2.5:7b / gemini-2.5-flash)" />
-          </div>
-          <input id="aiApiKey" type="password" placeholder="API Key (для Ollama не нужен)" />
-          <div class="hint-line" id="aiKeyHint" style="margin: 0;"></div>
+        <div class="settings-box">
           <label class="check-inline">
-            <input id="aiAllow2fa" type="checkbox" />
-            <span>Разрешить MCP читать коды 2FA (не рекомендуется)</span>
+            <input id="mcpAllow2fa" type="checkbox" />
+            <span>Разрешить MCP читать коды 2FA (по умолчанию выкл.)</span>
           </label>
-          <div class="row">
-            <button id="btnTestAi" type="button" class="btn btn-secondary" style="flex:1;">Проверить LLM</button>
-            <button type="submit" class="btn btn-primary" style="flex:1;">Сохранить</button>
-          </div>
-          <div id="aiTestResult" class="hint-line" style="margin: 0;"></div>
-        </form>
+          <div class="hint-line" style="margin: 6px 0 0;">Даже когда выключено, IDE может показать коды на самом E-Ink через <code>flash_2fa_on_screen</code>.</div>
+        </div>
 
-        <details style="margin-top: 12px;">
-          <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:var(--text-muted);">Доступные MCP-инструменты</summary>
-          <div id="mcpToolsList" class="mcp-tools-list"></div>
-        </details>
+        <h3 class="section-h">Инструменты MCP</h3>
+        <div id="mcpToolsList" class="mcp-tools-list" style="max-height: 360px;"></div>
       </section>
     </aside>
   </main>

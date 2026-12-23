@@ -3,8 +3,8 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 use crate::models::{
-    AiCommandResult, AiStepsResult, AppSettings, AppSnapshot, CreateTodoInput, PingResult,
-    SyncStatus, TodoItem, TodoList, UpdateTodoInput,
+    AppSettings, AppSnapshot, CreateTodoInput, PingResult, SyncStatus, TodoItem, TodoList,
+    UpdateTodoInput,
 };
 use crate::store::LocalStore;
 use crate::sync::SyncHandle;
@@ -83,61 +83,4 @@ pub async fn test_connection(
 #[tauri::command]
 pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<SyncStatus, String> {
     Ok(state.sync.sync_once(&app, &state.store).await)
-}
-
-#[tauri::command]
-pub async fn ai_parse_tasks(
-    state: State<'_, AppState>,
-    text: String,
-) -> Result<serde_json::Value, String> {
-    let server_url = state.store.get_settings().server_url;
-    let res = state.sync.ai_parse_tasks(&server_url, &text).await?;
-    let mut created = Vec::new();
-    for t in res.tasks {
-        if let Ok(item) = state.store.create_todo(CreateTodoInput {
-            text: t.text,
-            list_id: Some(t.list_id),
-            important: Some(t.important),
-            my_day: Some(t.my_day),
-            due_date: t.due_date,
-            note: if t.note.is_empty() { None } else { Some(t.note) },
-        }) {
-            created.push(item);
-        }
-    }
-    if !created.is_empty() {
-        state.sync.trigger();
-    }
-    Ok(serde_json::json!({
-        "ok": true,
-        "created": created,
-        "used_llm": res.used_llm,
-        "message": res.message,
-    }))
-}
-
-#[tauri::command]
-pub async fn ai_breakdown_steps(
-    state: State<'_, AppState>,
-    text: String,
-    note: Option<String>,
-) -> Result<AiStepsResult, String> {
-    let server_url = state.store.get_settings().server_url;
-    state
-        .sync
-        .ai_breakdown_steps(&server_url, &text, note.as_deref().unwrap_or(""))
-        .await
-}
-
-#[tauri::command]
-pub async fn ai_command(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    prompt: String,
-) -> Result<AiCommandResult, String> {
-    let server_url = state.store.get_settings().server_url;
-    let res = state.sync.ai_command(&server_url, &prompt).await?;
-    // После выполнения MCP-команды на сервере сразу подтягиваем изменения в приложение
-    state.sync.sync_once(&app, &state.store).await;
-    Ok(res)
 }

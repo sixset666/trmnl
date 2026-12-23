@@ -941,10 +941,6 @@ textarea:focus {
   color: #f472b6;
 }
 
-.log-dir.ai {
-  color: #60a5fa;
-}
-
 .mcp-tools-list {
   margin-top: 8px;
   display: flex;
@@ -970,15 +966,6 @@ textarea:focus {
 .mcp-tool-item div {
   margin-top: 2px;
   color: var(--text-muted);
-}
-
-input[type="password"] {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
-  font-size: 13px;
-  background: var(--surface);
-  color: var(--text);
 }
 
 .log-dir.sync {

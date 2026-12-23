@@ -29,6 +29,14 @@ from .config import (
     SCREEN_WIDTH,
     resolve_font_path,
 )
+from .mascot import (
+    build_stats_summary,
+    load_cat_sprite,
+    load_crown_sprite,
+    pick_speech_bubble,
+    resolve_todo_pose,
+    resolve_weather_pose,
+)
 from .totp import format_code, generate_totp
 
 BLACK = 0
@@ -218,26 +226,26 @@ def _draw_header(draw: ImageDraw.ImageDraw, title: str, now_dt: datetime) -> Non
 
 
 def _draw_footer(draw: ImageDraw.ImageDraw, active_mode: str, state: dict[str, Any], now_dt: datetime) -> None:
-    """Нижний статус-бар TRMNL (y=434..480) с 5 вкладками."""
+    """Нижний статус-бар TRMNL (y=434..480) с 6 вкладками."""
     draw.line([0, FOOTER_Y, SCREEN_WIDTH, FOOTER_Y], fill=BLACK, width=2)
 
-    font_tab = _load_font("bold", 14)
-    font_meta = _load_font("mono", 13)
+    font_tab = _load_font("bold", 13)
+    font_meta = _load_font("mono", 12)
 
-    x = 16
+    x = 14
     y_top = FOOTER_Y + 9
     y_bot = SCREEN_HEIGHT - 9
     for idx, mode_key in enumerate(MODES, start=1):
         label = f"{idx} {MODE_LABELS[mode_key].upper()}"
         tw = _text_width(draw, label, font_tab)
-        pill_w = tw + 16
+        pill_w = tw + 14
         if mode_key == active_mode:
             draw.rounded_rectangle([x, y_top, x + pill_w, y_bot], radius=5, fill=BLACK)
-            draw.text((x + 8, y_top + 5), label, fill=WHITE, font=font_tab)
+            draw.text((x + 7, y_top + 6), label, fill=WHITE, font=font_tab)
         else:
             draw.rounded_rectangle([x, y_top, x + pill_w, y_bot], radius=5, fill=WHITE, outline=BLACK, width=2)
-            draw.text((x + 8, y_top + 5), label, fill=BLACK, font=font_tab)
-        x += pill_w + 7
+            draw.text((x + 7, y_top + 6), label, fill=BLACK, font=font_tab)
+        x += pill_w + 5
 
     device = state.get("device") or {}
     if device.get("online"):
@@ -247,9 +255,89 @@ def _draw_footer(draw: ImageDraw.ImageDraw, active_mode: str, state: dict[str, A
     else:
         status_str = "ЭМУЛЯТОР"
 
-    meta_str = f"ОБН {now_dt.strftime('%H:%M:%S')} | {status_str}"
+    meta_str = f"{now_dt.strftime('%H:%M:%S')} | {status_str}"
     mw = _text_width(draw, meta_str, font_meta)
-    draw.text((SCREEN_WIDTH - 16 - mw, FOOTER_Y + 15), meta_str, fill=BLACK, font=font_meta)
+    draw.text((SCREEN_WIDTH - 14 - mw, FOOTER_Y + 16), meta_str, fill=BLACK, font=font_meta)
+
+
+def _paste_cat_sprite(
+    img: Image.Image,
+    pose: str,
+    x: int,
+    y: int,
+    size: int,
+    *,
+    has_crown: bool = False,
+) -> None:
+    """Вклеивает 1-битный спрайт кота и при необходимости корону босса."""
+    sprite = load_cat_sprite(pose, (size, size))
+    if sprite is not None:
+        img.paste(sprite, (x, y))
+    if has_crown and pose not in ("umbrella", "winter"):
+        crown_w = max(28, int(size * 0.28))
+        crown_h = max(18, int(crown_w * 0.66))
+        crown = load_crown_sprite((crown_w, crown_h))
+        if crown is not None:
+            cx = x + (size - crown_w) // 2
+            cy = max(HEADER_H + 2, y + int(size * 0.02))
+            img.paste(crown, (cx, cy))
+
+
+def _draw_speech_bubble(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    text: str,
+    font: ImageFont.ImageFont,
+    *,
+    tail_side: str = "top",
+    tail_pos: int | None = None,
+    max_lines: int = 3,
+    line_step: int = 19,
+    title: str | None = None,
+) -> None:
+    """Рисует чёткое комиксное облачко с треугольным хвостиком."""
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=8, fill=WHITE, outline=BLACK, width=2)
+
+    if tail_side == "top":
+        tx = (x + w // 2) if tail_pos is None else tail_pos
+        tx = max(x + 16, min(x + w - 16, tx))
+        poly = [(tx - 8, y + 1), (tx, y - 9), (tx + 8, y + 1)]
+        draw.polygon(poly, fill=WHITE)
+        draw.line([poly[0], poly[1], poly[2]], fill=BLACK, width=2)
+    elif tail_side == "left":
+        ty = (y + h // 2) if tail_pos is None else tail_pos
+        ty = max(y + 18, min(y + h - 18, ty))
+        poly = [(x + 1, ty - 8), (x - 11, ty), (x + 1, ty + 8)]
+        draw.polygon(poly, fill=WHITE)
+        draw.line([poly[0], poly[1], poly[2]], fill=BLACK, width=2)
+
+    pad_x = 11
+    cur_y = y + 8
+    if title:
+        f_title = _load_font("bold", 11)
+        draw.text((x + pad_x, cur_y), title, fill=BLACK, font=f_title)
+        cur_y += 15
+
+    lines = _wrap_text(draw, text, font, w - pad_x * 2, max_lines=max_lines)
+    if not title and len(lines) < max_lines:
+        # Мягкое вертикальное центрирование, когда мало строк
+        total_h = len(lines) * line_step
+        cur_y = y + max(7, (h - total_h) // 2)
+    for ln in lines:
+        if cur_y + line_step - 4 > y + h:
+            break
+        draw.text((x + pad_x, cur_y), ln, fill=BLACK, font=font)
+        cur_y += line_step
+
+
+def _get_stats(state: dict[str, Any]) -> dict[str, Any]:
+    s = state.get("stats_summary")
+    if isinstance(s, dict) and "rank_title" in s:
+        return s
+    return build_stats_summary(state.get("stats"), state.get("todos"))
 
 
 def _draw_progress_bar(draw: ImageDraw.ImageDraw, x: int, y: int, w: int, h: int, fraction: float) -> None:
@@ -290,7 +378,7 @@ def _format_due_short(due_date: str | None) -> str:
     return f"{parts[2]}.{parts[1]}"
 
 
-def _render_todo(draw: ImageDraw.ImageDraw, state: dict[str, Any], now_dt: datetime) -> None:
+def _render_todo(img: Image.Image, draw: ImageDraw.ImageDraw, state: dict[str, Any], weather: dict[str, Any], now_dt: datetime) -> None:
     header_title, todos = _select_todos_for_display(state)
     _draw_header(draw, header_title, now_dt)
 
@@ -298,6 +386,8 @@ def _render_todo(draw: ImageDraw.ImageDraw, state: dict[str, Any], now_dt: datet
     done_count = sum(1 for t in todos if t.get("done"))
     pending_count = total - done_count
     high_pending = sum(1 for t in todos if not t.get("done") and (t.get("important") or t.get("priority") == "high"))
+    stats = _get_stats(state)
+    pose, _pose_label = resolve_todo_pose(todos, now_dt.strftime("%Y-%m-%d"))
 
     # Левая колонка: список задач
     split_x = 556
@@ -305,7 +395,8 @@ def _render_todo(draw: ImageDraw.ImageDraw, state: dict[str, Any], now_dt: datet
 
     font_item = _load_font("regular", 20)
     font_item_bold = _load_font("bold", 20)
-    font_empty = _load_font("regular", 22)
+    font_empty = _load_font("bold", 22)
+    font_empty_sub = _load_font("regular", 17)
     font_more = _load_font("bold", 15)
     font_badge = _load_font("mono_bold", 13)
 
@@ -317,7 +408,13 @@ def _render_todo(draw: ImageDraw.ImageDraw, state: dict[str, Any], now_dt: datet
 
     visible = ordered[:7]
     if not visible:
-        draw.text((40, 195), "В этом списке пока нет задач", fill=BLACK, font=font_empty)
+        _paste_cat_sprite(img, "chill", 206, HEADER_H + 66, 144, has_crown=bool(stats.get("has_crown")))
+        msg = "Все делюги порешаны!"
+        mw = _text_width(draw, msg, font_empty)
+        draw.text(((split_x - mw) // 2, HEADER_H + 224), msg, fill=BLACK, font=font_empty)
+        sub = "Можно чиллить или накинуть задач в приложении"
+        sw = _text_width(draw, sub, font_empty_sub)
+        draw.text(((split_x - sw) // 2, HEADER_H + 260), sub, fill=BLACK, font=font_empty_sub)
     else:
         y = HEADER_H + 22
         row_h = 49
@@ -360,7 +457,6 @@ def _render_todo(draw: ImageDraw.ImageDraw, state: dict[str, Any], now_dt: datet
             max_tw = split_x - text_x - 22 - meta_width
 
             if is_high:
-                # Плашка приоритета "!"
                 draw.rounded_rectangle([text_x, y + 6, text_x + 20, y + 26], radius=3, fill=BLACK)
                 draw.text((text_x + 7, y + 5), "!", fill=WHITE, font=_load_font("bold", 16))
                 text_x += 28
@@ -375,7 +471,6 @@ def _render_todo(draw: ImageDraw.ImageDraw, state: dict[str, Any], now_dt: datet
                 strike_y = y + 17
                 draw.line([text_x, strike_y, text_x + tw, strike_y], fill=BLACK, width=2)
 
-            # Пунктирная / тонкая линия-разделитель между строками
             sep_y = y + row_h - 9
             if sep_y < FOOTER_Y - 30:
                 for sx in range(26, split_x - 22, 8):
@@ -386,46 +481,70 @@ def _render_todo(draw: ImageDraw.ImageDraw, state: dict[str, Any], now_dt: datet
             extra = len(ordered) - len(visible)
             draw.text((26, FOOTER_Y - 28), f"+ ещё {extra} задач(и) в приложении", fill=BLACK, font=font_more)
 
-    # Правая колонка: сводка дня
+    # Правая колонка: прогресс, реактивный кот, облачко и ранг/стрик
     rx = split_x + 22
-    rw = SCREEN_WIDTH - rx - 22
+    rw = SCREEN_WIDTH - rx - 22  # 200 px
 
-    font_sec = _load_font("bold", 15)
-    font_big = _load_font("bold", 54)
-    font_sub = _load_font("regular", 18)
-    font_stat = _load_font("bold", 26)
-    font_hint = _load_font("mono", 14)
-
-    draw.text((rx, HEADER_H + 22), "ПРОГРЕСС ДНЯ", fill=BLACK, font=font_sec)
     pct = int(round((done_count / total) * 100)) if total else 100
-    draw.text((rx, HEADER_H + 46), f"{pct}%", fill=BLACK, font=font_big)
-    draw.text((rx, HEADER_H + 112), f"Выполнено: {done_count} из {total}", fill=BLACK, font=font_sub)
+    draw.text((rx, HEADER_H + 14), "ПРОГРЕСС ДНЯ", fill=BLACK, font=_load_font("bold", 13))
+    pct_str = f"{pct}%"
+    pw = _text_width(draw, pct_str, _load_font("bold", 26))
+    draw.text((rx + rw - pw, HEADER_H + 6), pct_str, fill=BLACK, font=_load_font("bold", 26))
+    _draw_progress_bar(draw, rx, HEADER_H + 40, rw, 14, (done_count / total) if total else 1.0)
+    draw.text((rx, HEADER_H + 60), f"Осталось: {pending_count} • Важн.: {high_pending}", fill=BLACK, font=_load_font("regular", 13))
 
-    _draw_progress_bar(draw, rx, HEADER_H + 146, rw, 18, (done_count / total) if total else 1.0)
+    if visible:
+        # Реактивный 1-битный кот (122x122)
+        cat_size = 122
+        cat_x = rx + (rw - cat_size) // 2
+        cat_y = HEADER_H + 84
+        _paste_cat_sprite(img, pose, cat_x, cat_y, cat_size, has_crown=bool(stats.get("has_crown")))
+        bubble_y = HEADER_H + 216
+        bubble_h = 66
+        bubble_tail = "top"
+    else:
+        # Когда список пуст, кот уже большой слева — справа показываем чистую статистику дня
+        card_y = HEADER_H + 92
+        draw.rounded_rectangle([rx, card_y, rx + rw, card_y + 100], radius=7, fill=WHITE, outline=BLACK, width=2)
+        draw.text((rx + 14, card_y + 12), "ЗАДАЧ В СПИСКЕ", fill=BLACK, font=_load_font("bold", 12))
+        draw.text((rx + 14, card_y + 34), "0", fill=BLACK, font=_load_font("bold", 44))
+        draw.text((rx + 74, card_y + 42), "ВСЁ", fill=BLACK, font=_load_font("bold", 18))
+        draw.text((rx + 74, card_y + 64), "ЗАКРЫТО", fill=BLACK, font=_load_font("bold", 16))
+        bubble_y = HEADER_H + 208
+        bubble_h = 74
+        bubble_tail = "none"
 
-    # Мини-карточки счётчиков
-    card_y = HEADER_H + 186
-    half_w = (rw - 12) // 2
-    draw.rounded_rectangle([rx, card_y, rx + half_w, card_y + 78], radius=6, fill=WHITE, outline=BLACK, width=2)
-    draw.text((rx + 12, card_y + 8), "ОСТАЛОСЬ", fill=BLACK, font=_load_font("bold", 12))
-    draw.text((rx + 12, card_y + 28), str(pending_count), fill=BLACK, font=font_stat)
+    # Облачко-комментарий кота
+    phrase = pick_speech_bubble(state, weather, now_dt)
+    _draw_speech_bubble(
+        draw,
+        rx,
+        bubble_y,
+        rw,
+        bubble_h,
+        phrase,
+        _load_font("regular", 14),
+        tail_side=bubble_tail,
+        max_lines=3,
+        line_step=17,
+    )
 
-    c2x = rx + half_w + 12
-    draw.rounded_rectangle([c2x, card_y, c2x + half_w, card_y + 78], radius=6, fill=BLACK if high_pending else WHITE, outline=BLACK, width=2)
-    fg = WHITE if high_pending else BLACK
-    draw.text((c2x + 12, card_y + 8), "ВАЖНЫХ", fill=fg, font=_load_font("bold", 12))
-    draw.text((c2x + 12, card_y + 28), str(high_pending), fill=fg, font=font_stat)
+    # Карточка ранга и серии
+    rc_y = HEADER_H + 294
+    rc_h = FOOTER_Y - 14 - rc_y
+    draw.rounded_rectangle([rx, rc_y, rx + rw, rc_y + rc_h], radius=7, fill=BLACK)
+    lvl_badge = f"LVL {stats.get('rank_level', 1)}"
+    draw.text((rx + 12, rc_y + 10), "РАНГ БОССА", fill=WHITE, font=_load_font("bold", 11))
+    lw_b = _text_width(draw, lvl_badge, _load_font("mono_bold", 12))
+    draw.text((rx + rw - lw_b - 12, rc_y + 10), lvl_badge, fill=WHITE, font=_load_font("mono_bold", 12))
 
-    # Подсказка хоткеев
-    hy = HEADER_H + 288
-    draw.line([rx, hy - 10, rx + rw, hy - 10], fill=BLACK, width=1)
-    draw.text((rx, hy), "ГОРЯЧИЕ КЛАВИШИ", fill=BLACK, font=_load_font("bold", 13))
-    draw.text((rx, hy + 24), "Ctrl+Alt+1  Задачи", fill=BLACK, font=font_hint)
-    draw.text((rx, hy + 44), "Ctrl+Alt+2  Погода", fill=BLACK, font=font_hint)
-    draw.text((rx, hy + 64), "Ctrl+Alt+3  2FA коды", fill=BLACK, font=font_hint)
+    rank_name = _truncate(draw, str(stats.get("rank_title") or "Стажёр"), _load_font("bold", 17), rw - 24)
+    draw.text((rx + 12, rc_y + 27), rank_name, fill=WHITE, font=_load_font("bold", 17))
+    streak_line = f"Серия: {stats.get('streak_days', 0)} дн. • Всего: {stats.get('total_completed', 0)}"
+    draw.text((rx + 12, rc_y + rc_h - 23), _truncate(draw, streak_line, _load_font("mono", 12), rw - 24), fill=WHITE, font=_load_font("mono", 12))
 
 
-def _render_weather(draw: ImageDraw.ImageDraw, state: dict[str, Any], weather: dict[str, Any], now_dt: datetime) -> None:
+def _render_weather(img: Image.Image, draw: ImageDraw.ImageDraw, state: dict[str, Any], weather: dict[str, Any], now_dt: datetime) -> None:
     units = (state.get("weather") or {}).get("units", "C")
     city = weather.get("city") or (state.get("weather") or {}).get("city") or "Город"
     title = f"ПОГОДА — {city.upper()}"
@@ -435,17 +554,24 @@ def _render_weather(draw: ImageDraw.ImageDraw, state: dict[str, Any], weather: d
     split_x = 342
     draw.line([split_x, HEADER_H + 14, split_x, FOOTER_Y - 14], fill=BLACK, width=2)
 
-    # Левая карточка: текущая погода
-    _draw_weather_icon(draw, cur.get("icon", "cloud"), 96, HEADER_H + 86, size=92)
+    # Левая карточка: погодный кот + температура + иконка справа от неё (без наложений)
+    w_pose, w_advice = resolve_weather_pose(weather)
+    stats = _get_stats(state)
+    _paste_cat_sprite(img, w_pose, 20, HEADER_H + 12, 124, has_crown=bool(stats.get("has_crown")))
     temp_str = _format_temp(cur.get("temp"), units)
-    draw.text((160, HEADER_H + 34), temp_str, fill=BLACK, font=_load_font("bold", 82))
+    t_font = _load_font("bold", 64)
+    draw.text((154, HEADER_H + 16), temp_str, fill=BLACK, font=t_font)
+    _draw_weather_icon(draw, cur.get("icon", "cloud"), 302, HEADER_H + 54, size=44)
 
-    cond = _truncate(draw, str(cur.get("label") or "Нет данных"), _load_font("bold", 22), split_x - 44)
-    draw.text((26, HEADER_H + 150), cond, fill=BLACK, font=_load_font("bold", 22))
+    cond = _truncate(draw, str(cur.get("label") or "Нет данных"), _load_font("bold", 18), split_x - 172)
+    draw.text((156, HEADER_H + 94), cond, fill=BLACK, font=_load_font("bold", 18))
 
     if weather.get("offline"):
-        draw.rounded_rectangle([26, HEADER_H + 186, 220, HEADER_H + 212], radius=4, fill=BLACK)
-        draw.text((36, HEADER_H + 189), "НЕТ СЕТИ (КЕШ/ОФЛАЙН)", fill=WHITE, font=_load_font("bold", 13))
+        draw.rounded_rectangle([26, HEADER_H + 144, 214, HEADER_H + 168], radius=4, fill=BLACK)
+        draw.text((36, HEADER_H + 147), "НЕТ СЕТИ (ОФЛАЙН)", fill=WHITE, font=_load_font("bold", 12))
+    else:
+        draw.rounded_rectangle([26, HEADER_H + 144, split_x - 20, HEADER_H + 174], radius=5, fill=WHITE, outline=BLACK, width=2)
+        draw.text((36, HEADER_H + 150), _truncate(draw, f"Кот: {w_advice}", _load_font("bold", 13), split_x - 66), fill=BLACK, font=_load_font("bold", 13))
 
     # Метрики 2x2
     feels = _format_temp(cur.get("feels_like"), units)
@@ -459,17 +585,17 @@ def _render_weather(draw: ImageDraw.ImageDraw, state: dict[str, Any], weather: d
         ("ВЛАЖНОСТЬ", hum),
         ("ДАВЛЕНИЕ", pres),
     ]
-    my_base = HEADER_H + 226
+    my_base = HEADER_H + 190
     mw = 144
-    mh = 64
+    mh = 74
     for idx, (lbl, val) in enumerate(metrics):
         col = idx % 2
         row = idx // 2
         mx = 26 + col * (mw + 10)
         my = my_base + row * (mh + 10)
         draw.rounded_rectangle([mx, my, mx + mw, my + mh], radius=5, fill=WHITE, outline=BLACK, width=2)
-        draw.text((mx + 10, my + 7), lbl, fill=BLACK, font=_load_font("bold", 12))
-        draw.text((mx + 10, my + 26), val, fill=BLACK, font=_load_font("bold", 24))
+        draw.text((mx + 10, my + 9), lbl, fill=BLACK, font=_load_font("bold", 12))
+        draw.text((mx + 10, my + 30), val, fill=BLACK, font=_load_font("bold", 25))
 
     # Правая часть: ближайшие часы (сверху)
     rx = split_x + 22
@@ -604,82 +730,195 @@ def _render_2fa(draw: ImageDraw.ImageDraw, state: dict[str, Any], now_dt: dateti
         _draw_progress_bar(draw, cx + 18, bar_y, card_w - 36, 10 if rows == 2 else 8, remaining / max(1, period))
 
 
-def _render_dashboard(draw: ImageDraw.ImageDraw, state: dict[str, Any], weather: dict[str, Any], now_dt: datetime) -> None:
+def _render_dashboard(img: Image.Image, draw: ImageDraw.ImageDraw, state: dict[str, Any], weather: dict[str, Any], now_dt: datetime) -> None:
     _draw_header(draw, "ОБЗОР TRMNL 7.5\"", now_dt)
 
     split_x = 318
     draw.line([split_x, HEADER_H + 14, split_x, FOOTER_Y - 14], fill=BLACK, width=2)
+    stats = _get_stats(state)
 
-    # Левая колонка: большие часы + компактная погода
+    # Левая колонка: часы + погода + ранг/ESP32
     clock_str = now_dt.strftime("%H:%M")
-    font_clock = _load_font("bold", 78)
+    font_clock = _load_font("bold", 72)
     cw = _text_width(draw, clock_str, font_clock)
-    draw.text(((split_x - cw) // 2, HEADER_H + 16), clock_str, fill=BLACK, font=font_clock)
+    draw.text(((split_x - cw) // 2, HEADER_H + 12), clock_str, fill=BLACK, font=font_clock)
 
     date_line = f"{now_dt.day} {MONTHS_GEN_RU[now_dt.month]} • {WEEKDAYS_FULL_RU[now_dt.weekday()]}"
-    dw = _text_width(draw, date_line, _load_font("regular", 17))
-    draw.text(((split_x - dw) // 2, HEADER_H + 108), date_line, fill=BLACK, font=_load_font("regular", 17))
+    dw = _text_width(draw, date_line, _load_font("regular", 16))
+    draw.text(((split_x - dw) // 2, HEADER_H + 98), date_line, fill=BLACK, font=_load_font("regular", 16))
 
-    draw.line([24, HEADER_H + 146, split_x - 22, HEADER_H + 146], fill=BLACK, width=2)
+    draw.line([24, HEADER_H + 130, split_x - 22, HEADER_H + 130], fill=BLACK, width=2)
 
     units = (state.get("weather") or {}).get("units", "C")
     cur = weather.get("current") or {}
     city = weather.get("city") or "Погода"
-    _draw_weather_icon(draw, cur.get("icon", "cloud"), 78, HEADER_H + 206, size=72)
-    draw.text((132, HEADER_H + 164), _format_temp(cur.get("temp"), units), fill=BLACK, font=_load_font("bold", 54))
-    draw.text((134, HEADER_H + 226), _truncate(draw, city, _load_font("bold", 17), 166), fill=BLACK, font=_load_font("bold", 17))
-    draw.text((28, HEADER_H + 258), _truncate(draw, str(cur.get("label") or ""), _load_font("regular", 17), split_x - 50), fill=BLACK, font=_load_font("regular", 17))
+    _draw_weather_icon(draw, cur.get("icon", "cloud"), 74, HEADER_H + 184, size=66)
+    draw.text((126, HEADER_H + 144), _format_temp(cur.get("temp"), units), fill=BLACK, font=_load_font("bold", 50))
+    draw.text((128, HEADER_H + 202), _truncate(draw, city, _load_font("bold", 16), 170), fill=BLACK, font=_load_font("bold", 16))
+    draw.text((28, HEADER_H + 230), _truncate(draw, str(cur.get("label") or ""), _load_font("regular", 16), split_x - 50), fill=BLACK, font=_load_font("regular", 16))
 
-    # Нижняя карточка: статус ESP32
+    # Нижняя карточка: ранг/серия + статус ESP32
     dev = state.get("device") or {}
-    card_y = HEADER_H + 296
-    draw.rounded_rectangle([24, card_y, split_x - 22, FOOTER_Y - 18], radius=6, fill=BLACK if dev.get("online") else WHITE, outline=BLACK, width=2)
+    card_y = HEADER_H + 264
+    card_h = FOOTER_Y - 14 - card_y
+    draw.rounded_rectangle([24, card_y, split_x - 22, card_y + card_h], radius=7, fill=BLACK if dev.get("online") else WHITE, outline=BLACK, width=2)
     fg = WHITE if dev.get("online") else BLACK
-    draw.text((38, card_y + 9), "УСТРОЙСТВО ESP32", fill=fg, font=_load_font("bold", 12))
+    draw.text((38, card_y + 10), f"LVL {stats.get('rank_level', 1)} • {stats.get('rank_short', 'Стажёр').upper()}", fill=fg, font=_load_font("bold", 14))
+    draw.text((38, card_y + 30), f"Серия: {stats.get('streak_days', 0)} дн. • Всего: {stats.get('total_completed', 0)}", fill=fg, font=_load_font("mono", 12))
+    draw.line([38, card_y + 52, split_x - 36, card_y + 52], fill=fg, width=1)
     if dev.get("online"):
-        kind = "Симулятор" if dev.get("is_simulator") else "Онлайн"
+        kind = "SIM" if dev.get("is_simulator") else "ESP32"
         ip = dev.get("ip") or "—"
-        draw.text((38, card_y + 28), f"{kind}: {ip}", fill=fg, font=_load_font("mono_bold", 15))
+        draw.text((38, card_y + 62), _truncate(draw, f"{kind}: {ip}", _load_font("mono_bold", 13), split_x - 74), fill=fg, font=_load_font("mono_bold", 13))
     else:
-        draw.text((38, card_y + 28), "Ожидание платы / тест", fill=fg, font=_load_font("bold", 15))
+        draw.text((38, card_y + 62), "ESP32: ожидание платы", fill=fg, font=_load_font("bold", 13))
 
-    # Правая колонка: топ-5 активных задач (с учётом фильтра экрана)
-    rx = split_x + 24
-    rw = SCREEN_WIDTH - rx - 24
+    # Правая колонка: топ-4 активных задач + полоса маскота с облачком
+    rx = split_x + 22
+    rw = SCREEN_WIDTH - rx - 22
     _, todos = _select_todos_for_display(state)
     pending = [t for t in todos if not t.get("done")]
     pending.sort(key=lambda t: 0 if (t.get("important") or t.get("priority") == "high") else 1)
     done_count = sum(1 for t in todos if t.get("done"))
 
-    draw.text((rx, HEADER_H + 20), f"АКТУАЛЬНЫЕ ЗАДАЧИ ({len(pending)})", fill=BLACK, font=_load_font("bold", 16))
+    draw.text((rx, HEADER_H + 14), f"АКТУАЛЬНЫЕ ЗАДАЧИ ({len(pending)})", fill=BLACK, font=_load_font("bold", 15))
     done_badge = f"Готово: {done_count}/{len(todos)}"
-    dbw = _text_width(draw, done_badge, _load_font("mono_bold", 14))
-    draw.text((rx + rw - dbw, HEADER_H + 22), done_badge, fill=BLACK, font=_load_font("mono_bold", 14))
+    dbw = _text_width(draw, done_badge, _load_font("mono_bold", 13))
+    draw.text((rx + rw - dbw, HEADER_H + 15), done_badge, fill=BLACK, font=_load_font("mono_bold", 13))
 
-    y = HEADER_H + 56
+    y = HEADER_H + 44
     if not pending:
-        draw.text((rx, y + 60), "Все задачи выполнены!", fill=BLACK, font=_load_font("bold", 22))
+        draw.text((rx, y + 48), "Все задачи выполнены!", fill=BLACK, font=_load_font("bold", 22))
     else:
-        for item in pending[:5]:
-            is_high = item.get("priority") == "high"
-            draw.rectangle([rx, y + 6, rx + 20, y + 26], fill=WHITE, outline=BLACK, width=2)
-            tx = rx + 32
-            max_tw = rw - 34
+        for item in pending[:4]:
+            is_high = bool(item.get("important") or item.get("priority") == "high")
+            draw.rectangle([rx, y + 6, rx + 19, y + 25], fill=WHITE, outline=BLACK, width=2)
+            tx = rx + 30
+            max_tw = rw - 32
             if is_high:
-                draw.rounded_rectangle([tx, y + 7, tx + 18, y + 25], radius=3, fill=BLACK)
-                draw.text((tx + 6, y + 5), "!", fill=WHITE, font=_load_font("bold", 15))
+                draw.rounded_rectangle([tx, y + 6, tx + 18, y + 24], radius=3, fill=BLACK)
+                draw.text((tx + 6, y + 4), "!", fill=WHITE, font=_load_font("bold", 15))
                 tx += 26
                 max_tw -= 26
-            fnt = _load_font("bold", 19) if is_high else _load_font("regular", 19)
-            draw.text((tx, y + 2), _truncate(draw, str(item.get("text") or ""), fnt, max_tw), fill=BLACK, font=fnt)
-            draw.line([rx, y + 40, rx + rw, y + 40], fill=BLACK, width=1)
-            y += 50
+            fnt = _load_font("bold", 18) if is_high else _load_font("regular", 18)
+            draw.text((tx, y + 3), _truncate(draw, str(item.get("text") or ""), fnt, max_tw), fill=BLACK, font=fnt)
+            draw.line([rx, y + 38, rx + rw, y + 38], fill=BLACK, width=1)
+            y += 45
 
-    # Счётчик 2FA аккаунтов внизу справа
+    # Полоса маскота внизу справа: 1-битный кот + облачко
+    pose, _ = resolve_todo_pose(todos, now_dt.strftime("%Y-%m-%d"))
+    cat_sz = 112
+    mascot_y = FOOTER_Y - 12 - cat_sz
+    _paste_cat_sprite(img, pose, rx, mascot_y, cat_sz, has_crown=bool(stats.get("has_crown")))
+
+    phrase = pick_speech_bubble(state, weather, now_dt)
+    bx = rx + cat_sz + 14
+    bw = rw - cat_sz - 14
+    _draw_speech_bubble(
+        draw,
+        bx,
+        mascot_y + 4,
+        bw,
+        74,
+        phrase,
+        _load_font("regular", 16),
+        tail_side="left",
+        max_lines=2,
+        line_step=20,
+        title="КОТ-РЕШАЛА",
+    )
     acc_count = len(state.get("totp_accounts") or [])
-    tip_y = FOOTER_Y - 56
-    draw.rounded_rectangle([rx, tip_y, rx + rw, FOOTER_Y - 18], radius=5, fill=WHITE, outline=BLACK, width=2)
-    draw.text((rx + 14, tip_y + 9), f"2FA аккаунтов: {acc_count}  •  Ctrl+Alt+3 показать коды", fill=BLACK, font=_load_font("bold", 15))
+    draw.text((bx + 2, mascot_y + 88), f"2FA: {acc_count}  •  Ctrl+Alt+6 Фокус", fill=BLACK, font=_load_font("mono_bold", 13))
+
+
+def _render_focus(img: Image.Image, draw: ImageDraw.ImageDraw, state: dict[str, Any], now_dt: datetime, now_ts: float) -> None:
+    """6-й экран [6] ФОКУС — таймер Помодоро «Кот следит за тобой»."""
+    focus = state.get("focus") or {}
+    active = bool(focus.get("active", False))
+    phase = str(focus.get("phase") or "work")
+    work_sec = max(60, int(focus.get("work_sec") or 1500))
+    break_sec = max(60, int(focus.get("break_sec") or 300))
+    total_sec = break_sec if phase == "break" else work_sec
+    sessions = int(focus.get("completed_sessions") or 0)
+
+    if active and focus.get("ends_at"):
+        rem_sec = max(0, int(round(float(focus["ends_at"]) - now_ts)))
+    else:
+        rem_sec = total_sec
+
+    if active and phase == "break":
+        header_title = "ПЕРЕРЫВ • КОФЕ-БРЕЙК"
+        badge_text = "ПЕРЕРЫВ 5 МИН"
+        cat_pose = "coffee"
+        bubble_text = "Молодец, босс! Глоток кофе и разминка."
+    elif active:
+        header_title = "ФОКУС • ПОМОДОРО"
+        badge_text = "НЕ ОТВЛЕКАЙСЯ"
+        cat_pose = "focus"
+        bubble_text = "Кот следит за тобой! Не лезь в чаты."
+    else:
+        header_title = "ФОКУС • ПОМОДОРО"
+        badge_text = "ГОТОВ К СТАРТУ"
+        cat_pose = "strict"
+        bubble_text = "Жми Ctrl+Alt+6 или кнопку в «Делюгах»!"
+
+    _draw_header(draw, header_title, now_dt)
+    stats = _get_stats(state)
+
+    # Левая зона: бейдж + огромный таймер + прогресс + текущая задача
+    lx = 28
+    lw = 446
+
+    b_font = _load_font("bold", 15)
+    bw = _text_width(draw, badge_text, b_font) + 26
+    draw.rounded_rectangle([lx, HEADER_H + 22, lx + bw, HEADER_H + 54], radius=6, fill=BLACK if active else WHITE, outline=BLACK, width=2)
+    draw.text((lx + 13, HEADER_H + 28), badge_text, fill=WHITE if active else BLACK, font=b_font)
+
+    sess_text = f"Сессий: {sessions}"
+    stw = _text_width(draw, sess_text, _load_font("mono_bold", 15))
+    draw.text((lx + lw - stw, HEADER_H + 29), sess_text, fill=BLACK, font=_load_font("mono_bold", 15))
+
+    mm = rem_sec // 60
+    ss = rem_sec % 60
+    timer_str = f"{mm:02d}:{ss:02d}"
+    t_font = _load_font("mono_bold", 118)
+    tw = _text_width(draw, timer_str, t_font)
+    draw.text((lx + (lw - tw) // 2, HEADER_H + 68), timer_str, fill=BLACK, font=t_font)
+
+    elapsed_frac = 0.0 if not active else (1.0 - rem_sec / max(1, total_sec))
+    _draw_progress_bar(draw, lx, HEADER_H + 216, lw, 24, elapsed_frac)
+
+    # Карточка текущей задачи
+    tc_y = HEADER_H + 260
+    tc_h = FOOTER_Y - 18 - tc_y
+    draw.rounded_rectangle([lx, tc_y, lx + lw, tc_y + tc_h], radius=8, fill=WHITE, outline=BLACK, width=2)
+    draw.text((lx + 16, tc_y + 12), "ТЕКУЩАЯ ДЕЛЮГА", fill=BLACK, font=_load_font("bold", 13))
+    task_text = str(focus.get("task_text") or "").strip() or "Выбери задачу в приложении «Делюги»"
+    t_lines = _wrap_text(draw, task_text, _load_font("bold", 20), lw - 32, max_lines=2)
+    for i, ln in enumerate(t_lines):
+        draw.text((lx + 16, tc_y + 34 + i * 26), ln, fill=BLACK, font=_load_font("bold", 20))
+
+    # Разделитель
+    draw.line([496, HEADER_H + 16, 496, FOOTER_Y - 16], fill=BLACK, width=2)
+
+    # Правая зона: огромный 1-битный кот + облачко снизу
+    cat_sz = 224
+    cx = 514 + (SCREEN_WIDTH - 514 - 22 - cat_sz) // 2
+    cy = HEADER_H + 18
+    _paste_cat_sprite(img, cat_pose, cx, cy, cat_sz, has_crown=bool(stats.get("has_crown")))
+
+    _draw_speech_bubble(
+        draw,
+        516,
+        HEADER_H + 258,
+        SCREEN_WIDTH - 516 - 24,
+        96,
+        bubble_text,
+        _load_font("bold", 18),
+        tail_side="top",
+        max_lines=3,
+        line_step=24,
+    )
 
 
 def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: int, max_lines: int = 5) -> list[str]:
@@ -868,15 +1107,17 @@ def render_frame(
     draw = ImageDraw.Draw(img)
 
     if mode == "todo":
-        _render_todo(draw, state, now_dt)
+        _render_todo(img, draw, state, weather_data, now_dt)
     elif mode == "weather":
-        _render_weather(draw, state, weather_data, now_dt)
+        _render_weather(img, draw, state, weather_data, now_dt)
     elif mode == "2fa":
         _render_2fa(draw, state, now_dt, now_ts)
     elif mode == "dashboard":
-        _render_dashboard(draw, state, weather_data, now_dt)
+        _render_dashboard(img, draw, state, weather_data, now_dt)
     elif mode == "agent":
         _render_agent(draw, state, now_dt, now_ts)
+    elif mode == "focus":
+        _render_focus(img, draw, state, now_dt, now_ts)
 
     _draw_footer(draw, mode, state, now_dt)
 

@@ -1,13 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use chrono::{Duration as ChronoDuration, Local, NaiveDate};
 use uuid::Uuid;
 
 use crate::models::{
-    now_iso, now_ms, AppSettings, AppSnapshot, CreateTodoInput, PersistedData, SyncResponse,
-    SyncStatus, TodoItem, TodoList, UpdateTodoInput, DEFAULT_LIST_ID,
+    now_iso, now_ms, AppSettings, AppSnapshot, CreateTodoInput, FocusState, PersistedData,
+    StatsSummary, SyncResponse, SyncStatus, TodoItem, TodoList, UpdateTodoInput, UserStats,
+    DEFAULT_LIST_ID,
 };
 
 fn default_lists(ts: i64) -> Vec<TodoList> {
@@ -31,6 +33,85 @@ fn default_persisted() -> PersistedData {
         lists: default_lists(ts),
         todos: Vec::new(),
         last_sync_ms: None,
+        stats: UserStats::default(),
+    }
+}
+
+pub fn compute_streak(dates: &[String], today: NaiveDate) -> u64 {
+    let valid: HashSet<NaiveDate> = dates
+        .iter()
+        .filter_map(|s| {
+            let prefix: String = s.chars().take(10).collect();
+            NaiveDate::parse_from_str(&prefix, "%Y-%m-%d").ok()
+        })
+        .collect();
+    if valid.is_empty() {
+        return 0;
+    }
+    let mut cursor = if valid.contains(&today) {
+        today
+    } else if valid.contains(&(today - ChronoDuration::days(1))) {
+        today - ChronoDuration::days(1)
+    } else {
+        return 0;
+    };
+    let mut streak = 0u64;
+    while valid.contains(&cursor) {
+        streak += 1;
+        cursor -= ChronoDuration::days(1);
+    }
+    streak
+}
+
+pub fn build_stats_summary(raw: &UserStats, todos: &[TodoItem], today: NaiveDate) -> StatsSummary {
+    let today_str = today.format("%Y-%m-%d").to_string();
+    let active_done = todos.iter().filter(|t| !t.deleted && t.done).count() as u64;
+    let total_completed = raw.total_completed.max(active_done);
+    let streak_days = compute_streak(&raw.completed_dates, today);
+    let best_streak = raw.best_streak.max(streak_days);
+
+    let mut completed_today = todos
+        .iter()
+        .filter(|t| {
+            !t.deleted
+                && t.done
+                && t.completed_at
+                    .as_deref()
+                    .map(|s| s.starts_with(&today_str))
+                    .unwrap_or(false)
+        })
+        .count() as u64;
+    if completed_today == 0 && raw.completed_dates.iter().any(|d| d.starts_with(&today_str)) {
+        completed_today = 1;
+    }
+
+    let ranks: [(u64, u8, &str, &str, bool); 5] = [
+        (0, 1, "Стажёр по делюгам", "Стажёр", false),
+        (5, 2, "Темщик", "Темщик", false),
+        (20, 3, "Решала", "Решала", false),
+        (50, 4, "Кот-директор", "Директор", true),
+        (100, 5, "Крёстный кот", "Крёстный", true),
+    ];
+    let mut current = ranks[0];
+    let mut next_rank: Option<(u64, &str)> = None;
+    for (idx, r) in ranks.iter().enumerate() {
+        if total_completed >= r.0 {
+            current = *r;
+            next_rank = ranks.get(idx + 1).map(|nr| (nr.0, nr.2));
+        }
+    }
+
+    StatsSummary {
+        total_completed,
+        streak_days,
+        best_streak,
+        completed_today,
+        rank_level: current.1,
+        rank_title: current.2.to_string(),
+        rank_short: current.3.to_string(),
+        has_crown: current.4,
+        next_rank_at: next_rank.map(|x| x.0),
+        next_rank_title: next_rank.map(|x| x.1.to_string()),
     }
 }
 
@@ -38,6 +119,7 @@ pub struct LocalStore {
     path: PathBuf,
     data: Mutex<PersistedData>,
     status: Mutex<SyncStatus>,
+    focus: Mutex<FocusState>,
 }
 
 impl LocalStore {
@@ -65,6 +147,7 @@ impl LocalStore {
             path,
             data: Mutex::new(loaded),
             status: Mutex::new(status),
+            focus: Mutex::new(FocusState::default()),
         };
         let _ = store.save_current();
         store
@@ -97,6 +180,8 @@ impl LocalStore {
         let lists = data.lists.iter().filter(|l| !l.deleted).cloned().collect();
         let mut todos: Vec<TodoItem> = data.todos.iter().filter(|t| !t.deleted).cloned().collect();
         todos.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        let stats = build_stats_summary(&data.stats, &data.todos, Local::now().date_naive());
+        let focus = self.focus.lock().unwrap().clone();
 
         AppSnapshot {
             client_id: data.client_id.clone(),
@@ -104,7 +189,13 @@ impl LocalStore {
             lists,
             todos,
             sync_status: status,
+            stats,
+            focus,
         }
+    }
+
+    pub fn set_focus(&self, next: FocusState) {
+        *self.focus.lock().unwrap() = next;
     }
 
     pub fn get_settings(&self) -> AppSettings {
@@ -241,6 +332,7 @@ impl LocalStore {
             updated_at: now_ms(),
             deleted: false,
             pending_sync: true,
+            completed_at: None,
         };
         let mut data = self.data.lock().unwrap();
         data.todos.insert(0, item.clone());
@@ -266,8 +358,16 @@ impl LocalStore {
         if let Some(note) = input.note {
             target.note = note;
         }
+        let mut completed_now = false;
         if let Some(done) = input.done {
+            let was_done = target.done;
             target.done = done;
+            if done && !was_done {
+                target.completed_at = Some(now_iso());
+                completed_now = true;
+            } else if !done && was_done {
+                target.completed_at = None;
+            }
         }
         if let Some(important) = input.important {
             target.important = important;
@@ -298,6 +398,21 @@ impl LocalStore {
         target.pending_sync = true;
 
         let cloned = target.clone();
+        if completed_now {
+            let today = Local::now().date_naive();
+            let today_str = today.format("%Y-%m-%d").to_string();
+            data.stats.total_completed = data.stats.total_completed.saturating_add(1);
+            if !data.stats.completed_dates.iter().any(|d| d.starts_with(&today_str)) {
+                data.stats.completed_dates.push(today_str);
+                data.stats.completed_dates.sort();
+                if data.stats.completed_dates.len() > 365 {
+                    let drop_n = data.stats.completed_dates.len() - 365;
+                    data.stats.completed_dates.drain(..drop_n);
+                }
+            }
+            let streak = compute_streak(&data.stats.completed_dates, today);
+            data.stats.best_streak = data.stats.best_streak.max(streak);
+        }
         self.save_data(&data)?;
         Ok(cloned)
     }
@@ -434,6 +549,46 @@ impl LocalStore {
         let mut merged_todos: Vec<TodoItem> = local_todos.into_values().collect();
         merged_todos.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         data.todos = merged_todos;
+        if let Some(srv_stats) = resp.stats {
+            let prev_total = data.stats.total_completed;
+            let prev_dates_len = data.stats.completed_dates.len();
+            let prev_best = data.stats.best_streak;
+
+            let mut merged_dates: HashSet<String> = data
+                .stats
+                .completed_dates
+                .iter()
+                .chain(srv_stats.completed_dates.iter())
+                .map(|s| s.chars().take(10).collect())
+                .collect();
+            let mut sorted_dates: Vec<String> = merged_dates.drain().collect();
+            sorted_dates.sort();
+            if sorted_dates.len() > 365 {
+                let drop_n = sorted_dates.len() - 365;
+                sorted_dates.drain(..drop_n);
+            }
+            data.stats.completed_dates = sorted_dates;
+            data.stats.total_completed = data.stats.total_completed.max(srv_stats.total_completed);
+            data.stats.best_streak = data.stats.best_streak.max(srv_stats.best_streak);
+
+            if data.stats.total_completed != prev_total
+                || data.stats.completed_dates.len() != prev_dates_len
+                || data.stats.best_streak != prev_best
+            {
+                changed = true;
+            }
+        }
+        if let Some(srv_focus) = resp.focus {
+            let mut cur_focus = self.focus.lock().unwrap();
+            if cur_focus.active != srv_focus.active
+                || cur_focus.phase != srv_focus.phase
+                || cur_focus.task_text != srv_focus.task_text
+                || cur_focus.ends_at != srv_focus.ends_at
+            {
+                changed = true;
+            }
+            *cur_focus = srv_focus;
+        }
         data.last_sync_ms = Some(if resp.server_time_ms > 0 { resp.server_time_ms } else { now_ms() });
 
         self.save_data(&data)?;
@@ -512,6 +667,7 @@ mod tests {
             updated_at: now_ms() + 10,
             deleted: false,
             pending_sync: false,
+            completed_at: None,
         };
 
         let resp = SyncResponse {
@@ -519,6 +675,8 @@ mod tests {
             server_time_ms: now_ms(),
             todos: vec![local.clone(), remote_only],
             lists: vec![],
+            stats: None,
+            focus: None,
         };
         let changed = store.apply_sync_response(&tv, &lv, resp).unwrap();
         assert!(changed);
@@ -564,6 +722,8 @@ mod tests {
             server_time_ms: now_ms(),
             todos: vec![t], // старая версия
             lists: vec![],
+            stats: None,
+            focus: None,
         };
         store.apply_sync_response(&tv, &lv, resp).unwrap();
         let snap = store.snapshot();
@@ -590,6 +750,57 @@ mod tests {
         let (_, pending_todos, _, _, _) = store.collect_pending_payload();
         assert_eq!(pending_todos.len(), 1);
         assert!(pending_todos[0].deleted);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn completing_task_updates_stats_streak_and_rank() {
+        let (store, path) = temp_store();
+        let t = store
+            .create_todo(CreateTodoInput {
+                text: "Закрыть делюгу".into(),
+                list_id: None,
+                important: Some(true),
+                my_day: Some(true),
+                due_date: None,
+                note: None,
+            })
+            .unwrap();
+        store
+            .update_todo(UpdateTodoInput {
+                id: t.id.clone(),
+                text: None,
+                note: None,
+                done: Some(true),
+                important: None,
+                my_day: None,
+                due_date: None,
+                clear_due_date: None,
+                list_id: None,
+                steps: None,
+            })
+            .unwrap();
+
+        let snap = store.snapshot();
+        assert_eq!(snap.stats.total_completed, 1);
+        assert_eq!(snap.stats.streak_days, 1);
+        assert_eq!(snap.stats.rank_level, 1);
+        assert_eq!(snap.stats.rank_title, "Стажёр по делюгам");
+
+        // Проверяем порог следующего ранга
+        let mut raw = UserStats {
+            total_completed: 52,
+            completed_dates: vec!["2026-12-21".into(), "2026-12-22".into(), "2026-12-23".into()],
+            best_streak: 2,
+        };
+        let d = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        let summary = build_stats_summary(&raw, &[], d);
+        assert_eq!(summary.rank_level, 4);
+        assert_eq!(summary.rank_title, "Кот-директор");
+        assert!(summary.has_crown);
+        assert_eq!(summary.streak_days, 3);
+        raw.completed_dates.clear();
+        assert_eq!(compute_streak(&raw.completed_dates, d), 0);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

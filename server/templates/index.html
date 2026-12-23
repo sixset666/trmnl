@@ -17,6 +17,7 @@
       </div>
     </div>
     <div class="topbar-status">
+      <span id="statsBadge" class="pill pill-outline" title="Ранг и серия дней">LVL 1 • 0 дн.</span>
       <span id="sseBadge" class="pill pill-muted">SSE: подключение…</span>
       <span id="deviceBadge" class="pill pill-muted">ESP32: ожидание</span>
       <span class="pill pill-outline">LAN: <code id="lanUrl">{{ server_lan_url }}</code></span>
@@ -33,6 +34,7 @@
           <button class="btn-mode" data-mode="2fa"><span class="kbd">3</span> 2FA</button>
           <button class="btn-mode" data-mode="dashboard"><span class="kbd">4</span> Обзор</button>
           <button class="btn-mode" data-mode="agent"><span class="kbd">5</span> MCP</button>
+          <button class="btn-mode" data-mode="focus"><span class="kbd">6</span> Фокус</button>
         </div>
         <div class="toolbar-actions">
           <button id="btnRefresh" class="btn btn-secondary" title="Полное обновление с очисткой E-Ink (Ctrl+Alt+R)">⟳ Очистить</button>
@@ -79,6 +81,18 @@
 
       <!-- Вкладка: Задачи -->
       <section class="tab-pane active" id="tab-todo">
+        <div class="settings-box focus-panel" id="focusPanel">
+          <div class="row space-between">
+            <div>
+              <div class="field-label" id="focusStatusTitle">Фокус / Помодоро</div>
+              <div class="hint-line" id="focusStatusSub" style="margin: 2px 0 0;">Кот следит за тобой на экране [6]</div>
+            </div>
+            <div class="row-compact">
+              <button id="btnFocusStart" type="button" class="btn btn-primary" style="padding: 6px 10px; font-size: 12px;">Старт 25м</button>
+              <button id="btnFocusStop" type="button" class="btn btn-secondary" style="padding: 6px 10px; font-size: 12px; display:none;">Стоп</button>
+            </div>
+          </div>
+        </div>
         <div class="settings-box">
           <label class="field-label" for="todoDisplayFilter">Что выводить на 7.5" E-Ink экран</label>
           <select id="todoDisplayFilter" style="width: 100%; margin-top: 6px;">

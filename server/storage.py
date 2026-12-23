@@ -20,9 +20,25 @@ from .config import (
     MODES,
     STATE_FILE,
 )
+from .mascot import build_stats_summary, compute_streak
 from .totp import validate_secret
 
 DEFAULT_LIST_ID = "tasks"
+TRANSIENT_MODES = ("2fa", "focus")
+
+
+def _default_focus() -> dict[str, Any]:
+    return {
+        "active": False,
+        "phase": "work",
+        "task_id": None,
+        "task_text": "",
+        "work_sec": 1500,
+        "break_sec": 300,
+        "started_at": None,
+        "ends_at": None,
+        "completed_sessions": 0,
+    }
 
 
 def _now_iso() -> str:
@@ -123,6 +139,7 @@ def _normalize_todo(item: dict[str, Any], *, fallback_ts: int | None = None) -> 
         "due_date": due_date,
         "steps": steps,
         "created_at": str(item.get("created_at") or _now_iso()),
+        "completed_at": item.get("completed_at"),
         "updated_at": updated_at,
         "deleted": bool(item.get("deleted", False)),
     }
@@ -260,6 +277,12 @@ def default_state() -> dict[str, Any]:
         "mcp_settings": {
             "allow_2fa_codes": False,
         },
+        "stats": {
+            "total_completed": 1,
+            "completed_dates": [today_str],
+            "best_streak": 1,
+        },
+        "focus": _default_focus(),
         "totp_accounts": [
             {
                 "id": "totp-demo-1",
@@ -374,6 +397,37 @@ class Storage:
         elif "allow_2fa_codes" not in raw["mcp_settings"]:
             raw["mcp_settings"]["allow_2fa_codes"] = False
             changed = True
+
+        if not isinstance(raw.get("stats"), dict):
+            done_cnt = sum(1 for t in raw.get("todos", []) if not t.get("deleted") and t.get("done"))
+            dates = [datetime.now().strftime("%Y-%m-%d")] if done_cnt else []
+            raw["stats"] = {
+                "total_completed": done_cnt,
+                "completed_dates": dates,
+                "best_streak": 1 if dates else 0,
+            }
+            changed = True
+        else:
+            st = raw["stats"]
+            if "total_completed" not in st:
+                st["total_completed"] = sum(1 for t in raw.get("todos", []) if not t.get("deleted") and t.get("done"))
+                changed = True
+            if not isinstance(st.get("completed_dates"), list):
+                st["completed_dates"] = []
+                changed = True
+            if "best_streak" not in st:
+                st["best_streak"] = compute_streak(st["completed_dates"])
+                changed = True
+
+        if not isinstance(raw.get("focus"), dict):
+            raw["focus"] = _default_focus()
+            changed = True
+        else:
+            base_focus = _default_focus()
+            for k, v in base_focus.items():
+                if k not in raw["focus"]:
+                    raw["focus"][k] = v
+                    changed = True
         return changed
 
     def _load(self) -> None:
@@ -402,10 +456,11 @@ class Storage:
         os.replace(tmp_path, self.state_file)
 
     def snapshot(self) -> dict[str, Any]:
-        """Возвращает глубокую копию состояния (включая актуальный статус device)."""
+        """Возвращает глубокую копию состояния (включая актуальный статус device и сводку stats)."""
         with self._lock:
             data = deepcopy(self._state)
             data["device"] = self.get_device_status()
+            data["stats_summary"] = build_stats_summary(self._state.get("stats"), self._state.get("todos"))
             return data
 
     def get_active_mode(self) -> str:
@@ -415,7 +470,7 @@ class Storage:
     def get_previous_mode(self) -> str:
         with self._lock:
             prev = self._state.get("previous_mode", "todo")
-            return prev if prev != "2fa" else "todo"
+            return prev if prev not in TRANSIENT_MODES else "todo"
 
     def get_mode_changed_at(self) -> float:
         with self._lock:
@@ -448,7 +503,7 @@ class Storage:
             else:
                 raise ValueError(f"Неизвестный режим: {mode}")
 
-            if keep_previous and target != current and current != "2fa":
+            if keep_previous and target != current and current not in TRANSIENT_MODES:
                 self._state["previous_mode"] = current
             self._state["active_mode"] = target
             self._state["mode_changed_at"] = time.time()
@@ -592,7 +647,14 @@ class Storage:
                     if note is not None:
                         item["note"] = str(note)
                     if done is not None:
-                        item["done"] = bool(done)
+                        was_done = bool(item.get("done", False))
+                        now_done = bool(done)
+                        item["done"] = now_done
+                        if now_done and not was_done:
+                            item["completed_at"] = _now_iso()
+                            self._record_completion_unlocked()
+                        elif not now_done and was_done:
+                            item["completed_at"] = None
                     if important is not None:
                         item["important"] = bool(important)
                         item["priority"] = "high" if item["important"] else "normal"
@@ -669,6 +731,11 @@ class Storage:
                 tid = incoming["id"]
                 existing = todos_by_id.get(tid)
                 if existing is None or incoming["updated_at"] >= int(existing.get("updated_at", 0)):
+                    was_done = bool(existing.get("done", False)) if existing else False
+                    if incoming.get("done") and not incoming.get("deleted") and not was_done:
+                        if not incoming.get("completed_at"):
+                            incoming["completed_at"] = _now_iso()
+                        self._record_completion_unlocked()
                     todos_by_id[tid] = incoming
                     accepted_todo_ids.append(tid)
                     changed = True
@@ -689,7 +756,120 @@ class Storage:
                 "accepted_list_ids": accepted_list_ids,
                 "todos": deepcopy(self._state["todos"]),
                 "lists": deepcopy(self._state["todo_lists"]),
+                "stats": self.get_stats_summary(),
+                "focus": self.get_focus(),
             }
+
+    # --- Статистика, серия и ранги маскота ---
+    def _record_completion_unlocked(self) -> None:
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        st = self._state.setdefault("stats", {"total_completed": 0, "completed_dates": [], "best_streak": 0})
+        st["total_completed"] = int(st.get("total_completed") or 0) + 1
+        dates = list(st.get("completed_dates") or [])
+        if today_str not in dates:
+            dates.append(today_str)
+            st["completed_dates"] = sorted(set(dates))[-365:]
+        cur_streak = compute_streak(st.get("completed_dates") or [])
+        st["best_streak"] = max(int(st.get("best_streak") or 0), cur_streak)
+
+    def get_stats_summary(self) -> dict[str, Any]:
+        with self._lock:
+            return build_stats_summary(self._state.get("stats"), self._state.get("todos"))
+
+    # --- Режим Фокус / Помодоро ---
+    def get_focus(self) -> dict[str, Any]:
+        with self._lock:
+            focus = deepcopy(self._state.get("focus") or _default_focus())
+            if focus.get("active") and focus.get("ends_at"):
+                focus["remaining_sec"] = max(0, int(round(float(focus["ends_at"]) - time.time())))
+            else:
+                focus["remaining_sec"] = int(focus.get("work_sec") or 1500)
+            return focus
+
+    def start_focus(
+        self,
+        *,
+        task_id: str | None = None,
+        task_text: str = "",
+        work_min: int = 25,
+        break_min: int = 5,
+    ) -> dict[str, Any]:
+        w_min = max(1, min(120, int(work_min or 25)))
+        b_min = max(1, min(60, int(break_min or 5)))
+        now_ts = time.time()
+        with self._lock:
+            resolved_text = (task_text or "").strip()
+            resolved_id = (task_id or "").strip() or None
+            if resolved_id and not resolved_text:
+                for t in self._state.get("todos", []):
+                    if t.get("id") == resolved_id and not t.get("deleted"):
+                        resolved_text = str(t.get("text") or "").strip()
+                        break
+            if not resolved_text:
+                # Берём первую активную важную или обычную задачу для удобства
+                pending = [t for t in self._state.get("todos", []) if not t.get("deleted") and not t.get("done")]
+                pending.sort(key=lambda t: 0 if (t.get("important") or t.get("priority") == "high") else 1)
+                if pending:
+                    resolved_id = pending[0]["id"]
+                    resolved_text = str(pending[0].get("text") or "").strip()
+                else:
+                    resolved_text = "Свободный фокус-спринт"
+
+            prev_focus = self._state.get("focus") or _default_focus()
+            focus = {
+                "active": True,
+                "phase": "work",
+                "task_id": resolved_id,
+                "task_text": resolved_text[:120],
+                "work_sec": w_min * 60,
+                "break_sec": b_min * 60,
+                "started_at": now_ts,
+                "ends_at": now_ts + w_min * 60,
+                "completed_sessions": int(prev_focus.get("completed_sessions") or 0),
+            }
+            self._state["focus"] = focus
+            self._state["refresh_nonce"] = int(self._state.get("refresh_nonce", 0)) + 1
+            self._save_unlocked()
+            return self.get_focus()
+
+    def stop_focus(self) -> dict[str, Any]:
+        with self._lock:
+            prev_sessions = int((self._state.get("focus") or {}).get("completed_sessions") or 0)
+            focus = _default_focus()
+            focus["completed_sessions"] = prev_sessions
+            self._state["focus"] = focus
+            self._state["refresh_nonce"] = int(self._state.get("refresh_nonce", 0)) + 1
+            self._save_unlocked()
+            return self.get_focus()
+
+    def advance_focus_if_needed(self, now_ts: float | None = None) -> str | None:
+        """Проверяет завершение фазы Помодоро. Возвращает 'to_break' | 'finished' | None."""
+        ts = time.time() if now_ts is None else now_ts
+        with self._lock:
+            focus = self._state.get("focus") or _default_focus()
+            if not focus.get("active") or not focus.get("ends_at"):
+                return None
+            if ts < float(focus["ends_at"]):
+                return None
+            if focus.get("phase") == "work":
+                break_sec = max(60, int(focus.get("break_sec") or 300))
+                focus["phase"] = "break"
+                focus["started_at"] = ts
+                focus["ends_at"] = ts + break_sec
+                focus["completed_sessions"] = int(focus.get("completed_sessions") or 0) + 1
+                self._state["focus"] = focus
+                self._state["refresh_nonce"] = int(self._state.get("refresh_nonce", 0)) + 1
+                self._save_unlocked()
+                return "to_break"
+            # Конец перерыва
+            focus["active"] = False
+            focus["phase"] = "work"
+            focus["started_at"] = None
+            focus["ends_at"] = None
+            self._state["focus"] = focus
+            self._state["refresh_nonce"] = int(self._state.get("refresh_nonce", 0)) + 1
+            self._save_unlocked()
+            return "finished"
 
     # --- Погода ---
     def get_weather_config(self) -> dict[str, Any]:

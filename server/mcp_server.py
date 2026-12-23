@@ -12,13 +12,13 @@ import base64
 import json
 from typing import Any
 
-from .config import MODE_LABELS, MODES
+from .config import APP_VERSION, MODE_LABELS, MODES
 from .totp import format_code, generate_totp
 from .weather import geocode_city
 
 PROTOCOL_VERSION = "2025-03-26"
 SERVER_NAME = "trmnl-eink"
-SERVER_VERSION = "1.3.2"
+SERVER_VERSION = APP_VERSION
 
 TOOLS_SPEC: list[dict[str, Any]] = [
     {
@@ -139,7 +139,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "properties": {
                 "mode": {
                     "type": "string",
-                    "enum": ["todo", "weather", "2fa", "dashboard", "agent", "next", "prev", "refresh"],
+                    "enum": ["todo", "weather", "2fa", "dashboard", "agent", "focus", "next", "prev", "refresh"],
                     "description": "Целевой экран или команда навигации.",
                 },
                 "force_full": {"type": "boolean", "description": "Сделать полную перерисовку (очистка E-Ink)."},
@@ -251,6 +251,24 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "properties": {"query": {"type": "string", "description": "Название сервиса или логин."}},
             "required": ["query"],
         },
+    },
+    {
+        "name": "start_focus",
+        "description": "Запускает режим Фокус / Помодоро («Кот следит за тобой») на 7.5\" E-Ink экране.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "description": "ID задачи для фокуса (опционально)."},
+                "task_text": {"type": "string", "description": "Название задачи (если task_id не указан)."},
+                "work_min": {"type": "integer", "description": "Длительность работы в минутах (1–120, по умолчанию 25)."},
+                "break_min": {"type": "integer", "description": "Длительность перерыва в минутах (1–60, по умолчанию 5)."},
+            },
+        },
+    },
+    {
+        "name": "stop_focus",
+        "description": "Останавливает активный таймер Фокус / Помодоро и возвращает предыдущий экран.",
+        "inputSchema": {"type": "object", "properties": {}},
     },
 ]
 
@@ -454,6 +472,8 @@ def _dispatch_tool(service: Any, name: str, args: dict[str, Any]) -> dict[str, A
                 "frame_hash": frame.frame_hash,
                 "rendered_at": frame.rendered_at,
                 "server_lan_url": f"http://{service.lan_ip}:{service.port}",
+                "stats": service.storage.get_stats_summary(),
+                "focus": service.storage.get_focus(),
                 "device": service.storage.get_device_status(),
                 "recent_logs": service.storage.list_logs()[:10],
             }
@@ -539,6 +559,29 @@ def _dispatch_tool(service: Any, name: str, args: dict[str, Any]) -> dict[str, A
             return _text_result({"ok": False, "error": f"2FA сервис «{query}» не найден"}, is_error=True)
         return _text_result({"ok": True, "matches": matches})
 
+    if name == "start_focus":
+        focus = service.storage.start_focus(
+            task_id=args.get("task_id"),
+            task_text=str(args.get("task_text") or ""),
+            work_min=int(args.get("work_min") or 25),
+            break_min=int(args.get("break_min") or 5),
+        )
+        service._last_focus_bucket = -1
+        service._last_focus_push_bucket = -1
+        frame = service.switch_mode("focus", force_full=True, source="mcp:start_focus")
+        return _text_result({"ok": True, "active_mode": frame.mode, "frame_hash": frame.frame_hash, "focus": focus})
+
+    if name == "stop_focus":
+        focus = service.storage.stop_focus()
+        service._last_focus_bucket = -1
+        service._last_focus_push_bucket = -1
+        if service.storage.get_active_mode() == "focus":
+            prev = service.storage.get_previous_mode()
+            frame = service.switch_mode(prev, force_full=True, source="mcp:stop_focus")
+        else:
+            frame = service.rebuild_frame(refresh_mode="partial", notify=True, push=True)
+        return _text_result({"ok": True, "active_mode": frame.mode, "frame_hash": frame.frame_hash, "focus": focus})
+
     return _text_result(f"Неизвестный инструмент MCP: {name}", is_error=True)
 
 
@@ -554,6 +597,8 @@ def _read_resource(service: Any, uri: str) -> dict[str, Any]:
                 "active_mode": service.storage.get_active_mode(),
                 "todo_display_filter": service.storage.get_todo_display_filter(),
                 "server_lan_url": f"http://{service.lan_ip}:{service.port}",
+                "stats": service.storage.get_stats_summary(),
+                "focus": service.storage.get_focus(),
                 "device": service.storage.get_device_status(),
             },
             ensure_ascii=False,

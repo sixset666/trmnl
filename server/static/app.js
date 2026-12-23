@@ -181,6 +181,26 @@
         }
       });
 
+      if (!t.done) {
+        const focusBtn = document.createElement("button");
+        focusBtn.className = "prio-btn focus-mini-btn";
+        focusBtn.textContent = "⏱";
+        focusBtn.title = "Запустить Фокус 25м на E-Ink";
+        focusBtn.addEventListener("click", async () => {
+          try {
+            await api("/api/focus/start", {
+              method: "POST",
+              body: JSON.stringify({ task_id: t.id, task_text: t.text, work_min: 25, break_min: 5 }),
+            });
+            showToast("Фокус 25м запущен на E-Ink!");
+            await loadState(false);
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        li.appendChild(focusBtn);
+      }
+
       li.appendChild(prio);
       li.appendChild(del);
       list.appendChild(li);
@@ -337,6 +357,38 @@
     }
   }
 
+  function renderStatsAndFocus(state) {
+    const st = state.stats || {};
+    const badge = $("statsBadge");
+    if (badge) {
+      badge.textContent = `${st.rank_short || "Стажёр"} • ${st.streak_days || 0} дн.`;
+      badge.title = `${st.rank_title || "Стажёр"} (LVL ${st.rank_level || 1}) • Всего выполнено: ${st.total_completed || 0}`;
+    }
+
+    const focus = state.focus || {};
+    const titleEl = $("focusStatusTitle");
+    const subEl = $("focusStatusSub");
+    const startBtn = $("btnFocusStart");
+    const stopBtn = $("btnFocusStop");
+    if (!titleEl || !subEl || !startBtn || !stopBtn) return;
+    if (focus.active) {
+      const rem = focus.ends_at
+        ? Math.max(0, Math.round(Number(focus.ends_at) - Date.now() / 1000))
+        : Number(focus.remaining_sec || 0);
+      const mm = String(Math.floor(rem / 60)).padStart(2, "0");
+      const ss = String(rem % 60).padStart(2, "0");
+      titleEl.textContent = focus.phase === "break" ? `Перерыв • ${mm}:${ss}` : `Фокус • ${mm}:${ss}`;
+      subEl.textContent = focus.task_text || "Кот следит за тобой!";
+      startBtn.style.display = "none";
+      stopBtn.style.display = "inline-flex";
+    } else {
+      titleEl.textContent = "Фокус / Помодоро";
+      subEl.textContent = `Кот следит за тобой • сессий: ${focus.completed_sessions || 0}`;
+      startBtn.style.display = "inline-flex";
+      stopBtn.style.display = "none";
+    }
+  }
+
   async function loadState(reloadImg = true) {
     try {
       const state = await api("/api/state");
@@ -345,6 +397,7 @@
       $("frameMeta").textContent = `hash: ${state.frame_hash} • ${state.frame_bytes.toLocaleString("ru-RU")} Б • ${state.rendered_at}`;
       renderModeButtons(state.active_mode);
       renderHotkeys(state.hotkeys);
+      renderStatsAndFocus(state);
       renderTodoDisplayFilter(state);
       renderTodos(state.todos || []);
       renderWeather(state);
@@ -524,6 +577,30 @@
         showToast(err.message, true);
       }
     });
+
+    // Кнопки управления Фокус / Помодоро
+    if ($("btnFocusStart")) {
+      $("btnFocusStart").addEventListener("click", async () => {
+        try {
+          await api("/api/focus/start", { method: "POST", body: JSON.stringify({ work_min: 25, break_min: 5 }) });
+          showToast("Фокус 25м запущен!");
+          await loadState(false);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    }
+    if ($("btnFocusStop")) {
+      $("btnFocusStop").addEventListener("click", async () => {
+        try {
+          await api("/api/focus/stop", { method: "POST" });
+          showToast("Фокус остановлен");
+          await loadState(false);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    }
 
     setupImportModal();
     setupMcpPanel();
@@ -918,6 +995,9 @@
   function startLocalTotpTicker() {
     clearInterval(totpTickTimer);
     totpTickTimer = setInterval(() => {
+      if (currentState?.focus?.active) {
+        renderStatsAndFocus(currentState);
+      }
       if ($("tab-2fa").classList.contains("active")) {
         api("/api/2fa").then((data) => {
           if (currentState) {

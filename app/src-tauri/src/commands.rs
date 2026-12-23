@@ -4,8 +4,8 @@ use tauri::{AppHandle, State};
 
 use crate::discovery::{self, DiscoveredServer};
 use crate::models::{
-    AppSettings, AppSnapshot, CreateTodoInput, PingResult, SyncStatus, TodoItem, TodoList,
-    UpdateInfo, UpdateInstallResult, UpdateTodoInput,
+    AppSettings, AppSnapshot, CreateTodoInput, FocusApiResponse, FocusState, PingResult,
+    SyncStatus, TodoItem, TodoList, UpdateInfo, UpdateInstallResult, UpdateTodoInput,
 };
 use crate::store::LocalStore;
 use crate::sync::SyncHandle;
@@ -129,4 +129,67 @@ pub fn toggle_theme(state: State<'_, AppState>, theme: String) -> Result<AppSett
         "light".to_string()
     };
     state.store.update_settings(settings)
+}
+
+#[tauri::command]
+pub async fn start_focus(
+    state: State<'_, AppState>,
+    task_id: Option<String>,
+    task_text: Option<String>,
+    work_min: Option<u64>,
+    break_min: Option<u64>,
+) -> Result<FocusState, String> {
+    let base = state.store.get_settings().server_url.trim_end_matches('/').to_string();
+    let url = format!("{base}/api/focus/start");
+    let body = serde_json::json!({
+        "task_id": task_id,
+        "task_text": task_text.unwrap_or_default(),
+        "work_min": work_min.unwrap_or(25),
+        "break_min": break_min.unwrap_or(5),
+        "switch_now": true,
+    });
+    let resp = state
+        .sync
+        .http_client()
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(4))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| "Сервер TRMNL недоступен — подключитесь к домашнему Wi-Fi".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Сервер вернул HTTP {}", resp.status()));
+    }
+    let parsed: FocusApiResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Ошибка ответа сервера: {e}"))?;
+    if !parsed.ok {
+        return Err("Не удалось запустить режим Фокус".to_string());
+    }
+    state.store.set_focus(parsed.focus.clone());
+    Ok(parsed.focus)
+}
+
+#[tauri::command]
+pub async fn stop_focus(state: State<'_, AppState>) -> Result<FocusState, String> {
+    let base = state.store.get_settings().server_url.trim_end_matches('/').to_string();
+    let url = format!("{base}/api/focus/stop");
+    let resp = state
+        .sync
+        .http_client()
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(4))
+        .send()
+        .await
+        .map_err(|_| "Сервер TRMNL недоступен".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Сервер вернул HTTP {}", resp.status()));
+    }
+    let parsed: FocusApiResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("Ошибка ответа сервера: {e}"))?;
+    state.store.set_focus(parsed.focus.clone());
+    Ok(parsed.focus)
 }

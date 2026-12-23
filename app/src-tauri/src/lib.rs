@@ -47,6 +47,8 @@ pub fn run() {
             commands::install_update,
             commands::discover_server,
             commands::toggle_theme,
+            commands::start_focus,
+            commands::stop_focus,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Делюги");

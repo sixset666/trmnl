@@ -64,6 +64,8 @@ pub struct TodoItem {
     pub deleted: bool,
     #[serde(default)]
     pub pending_sync: bool,
+    #[serde(default)]
+    pub completed_at: Option<String>,
 }
 
 fn default_list_id() -> String {
@@ -115,6 +117,83 @@ impl Default for AppSettings {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UserStats {
+    #[serde(default)]
+    pub total_completed: u64,
+    #[serde(default)]
+    pub completed_dates: Vec<String>,
+    #[serde(default)]
+    pub best_streak: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatsSummary {
+    pub total_completed: u64,
+    pub streak_days: u64,
+    pub best_streak: u64,
+    pub completed_today: u64,
+    pub rank_level: u8,
+    pub rank_title: String,
+    pub rank_short: String,
+    pub has_crown: bool,
+    pub next_rank_at: Option<u64>,
+    pub next_rank_title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FocusState {
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default = "default_focus_phase")]
+    pub phase: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub task_text: String,
+    #[serde(default = "default_work_sec")]
+    pub work_sec: u64,
+    #[serde(default = "default_break_sec")]
+    pub break_sec: u64,
+    #[serde(default)]
+    pub started_at: Option<f64>,
+    #[serde(default)]
+    pub ends_at: Option<f64>,
+    #[serde(default)]
+    pub completed_sessions: u64,
+    #[serde(default)]
+    pub remaining_sec: u64,
+}
+
+fn default_focus_phase() -> String {
+    "work".to_string()
+}
+
+fn default_work_sec() -> u64 {
+    1500
+}
+
+fn default_break_sec() -> u64 {
+    300
+}
+
+impl Default for FocusState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            phase: default_focus_phase(),
+            task_id: None,
+            task_text: String::new(),
+            work_sec: default_work_sec(),
+            break_sec: default_break_sec(),
+            started_at: None,
+            ends_at: None,
+            completed_sessions: 0,
+            remaining_sec: default_work_sec(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedData {
     pub client_id: String,
@@ -122,6 +201,8 @@ pub struct PersistedData {
     pub lists: Vec<TodoList>,
     pub todos: Vec<TodoItem>,
     pub last_sync_ms: Option<i64>,
+    #[serde(default)]
+    pub stats: UserStats,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +222,8 @@ pub struct AppSnapshot {
     pub lists: Vec<TodoList>,
     pub todos: Vec<TodoItem>,
     pub sync_status: SyncStatus,
+    pub stats: StatsSummary,
+    pub focus: FocusState,
 }
 
 #[derive(Debug, Deserialize)]
@@ -183,6 +266,17 @@ pub struct SyncResponse {
     pub todos: Vec<TodoItem>,
     #[serde(default)]
     pub lists: Vec<TodoList>,
+    #[serde(default)]
+    pub stats: Option<UserStats>,
+    #[serde(default)]
+    pub focus: Option<FocusState>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FocusApiResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub focus: FocusState,
 }
 
 #[derive(Debug, Serialize)]

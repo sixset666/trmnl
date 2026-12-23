@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Делюги</string>
+    <string name="main_activity_title">Делюги</string>
+    <string name="widget_description">Кот-решала, счётчик задач на сегодня и быстрое добавление «+»</string>
+</resources>

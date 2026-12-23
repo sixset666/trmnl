@@ -14,6 +14,7 @@ from flask_cors import CORS
 import requests
 
 from .config import (
+    APP_VERSION,
     BASE_DIR,
     DEFAULT_PORT,
     DEVICE_POLL_INTERVAL_MS,
@@ -80,6 +81,8 @@ class TRMNLService:
         self._last_minute_key: str = ""
         self._last_totp_bucket: int = -1
         self._last_auto_hide_tick: int = -1
+        self._last_focus_bucket: int = -1
+        self._last_focus_push_bucket: int = -1
         self._bg_stop = threading.Event()
         self._bg_thread: threading.Thread | None = None
 
@@ -172,6 +175,10 @@ class TRMNLService:
 
     def switch_mode(self, mode: str, *, force_full: bool = False, source: str = "web") -> RenderedFrame:
         old_mode = self.storage.get_active_mode()
+        if mode == "focus" and source.startswith("hotkey"):
+            focus = self.storage.get_focus()
+            if not focus.get("active"):
+                self.storage.start_focus()
         self.storage.set_mode(mode, force_full=force_full)
         new_mode = self.storage.get_active_mode()
         actual_full = bool(force_full or new_mode != old_mode or mode == "refresh")
@@ -240,6 +247,8 @@ class TRMNLService:
             "totp_auto_hide_left": auto_hide_left,
             "device": snap.get("device") or {},
             "agent_screen": snap.get("agent_screen") or {},
+            "stats": snap.get("stats_summary") or self.storage.get_stats_summary(),
+            "focus": self.storage.get_focus(),
             "mcp_settings": self.storage.get_mcp_settings(),
             "mcp_url": f"http://{self.lan_ip}:{self.port}/mcp",
             "server_lan_ip": self.lan_ip,
@@ -266,6 +275,28 @@ class TRMNLService:
                 now_ts = time.time()
                 mode = self.storage.get_active_mode()
                 minute_key = datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M")
+
+                focus_transition = self.storage.advance_focus_if_needed(now_ts)
+                if focus_transition == "to_break":
+                    self._last_focus_bucket = -1
+                    self._last_focus_push_bucket = -1
+                    if mode == "focus":
+                        frame = self.rebuild_frame(force_full=True, notify=True, push=True)
+                        self.log("SERVER", "FOCUS", "/api/focus", 200, f"Перерыв 5 мин ({frame.frame_hash})")
+                    else:
+                        self.sse.publish("state_updated", {"focus_phase": "break"})
+                    continue
+                if focus_transition == "finished":
+                    self._last_focus_bucket = -1
+                    self._last_focus_push_bucket = -1
+                    if mode == "focus":
+                        prev = self.storage.get_previous_mode()
+                        self.storage.set_mode(prev, force_full=True, keep_previous=False)
+                        frame = self.rebuild_frame(force_full=True, notify=True, push=True)
+                        self.log("SERVER", "FOCUS", "/api/focus", 200, f"Фокус-сессия завершена → {prev} ({frame.frame_hash})")
+                    else:
+                        self.sse.publish("state_updated", {"focus_finished": True})
+                    continue
 
                 if mode == "2fa":
                     auto_hide = self.storage.get_totp_auto_hide_sec()
@@ -296,6 +327,23 @@ class TRMNLService:
                         self.storage.set_mode(prev, force_full=True, keep_previous=False)
                         frame = self.rebuild_frame(force_full=True, notify=True, push=True)
                         self.log("SERVER", "TIMER", "/api/mode", 200, f"Автовозврат экрана Агент → {prev} ({frame.frame_hash})")
+                    elif minute_key != self._last_minute_key:
+                        self._last_minute_key = minute_key
+                        self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
+                elif mode == "focus":
+                    self._last_totp_bucket = -1
+                    self._last_auto_hide_tick = -1
+                    focus = self.storage.get_focus()
+                    if focus.get("active"):
+                        rem = int(focus.get("remaining_sec") or 0)
+                        bucket_15 = rem // 15
+                        bucket_30 = rem // 30
+                        if bucket_15 != self._last_focus_bucket:
+                            self._last_focus_bucket = bucket_15
+                            do_push = bucket_30 != self._last_focus_push_bucket
+                            if do_push:
+                                self._last_focus_push_bucket = bucket_30
+                            self.rebuild_frame(refresh_mode="partial", notify=True, push=do_push)
                     elif minute_key != self._last_minute_key:
                         self._last_minute_key = minute_key
                         self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
@@ -379,7 +427,7 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
             {
                 "ok": True,
                 "service": "trmnl",
-                "version": "1.3.2",
+                "version": APP_VERSION,
                 "server_time_ms": int(time.time() * 1000),
                 "active_mode": service.storage.get_active_mode(),
             }
@@ -414,8 +462,54 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
                 "accepted_list_ids": result["accepted_list_ids"],
                 "todos": result["todos"],
                 "lists": result["lists"],
+                "stats": result["stats"],
+                "focus": result["focus"],
             }
         )
+
+    # ---------- Статистика, ранги и Фокус/Помодоро API ----------
+    @app.route("/api/stats", methods=["GET"])
+    def api_stats() -> Response:
+        return jsonify({"ok": True, "stats": service.storage.get_stats_summary()})
+
+    @app.route("/api/focus", methods=["GET"])
+    def api_focus_get() -> Response:
+        return jsonify({"ok": True, "focus": service.storage.get_focus(), "active_mode": service.storage.get_active_mode()})
+
+    @app.route("/api/focus/start", methods=["POST"])
+    def api_focus_start() -> Response:
+        body = request.get_json(silent=True) or {}
+        try:
+            focus = service.storage.start_focus(
+                task_id=body.get("task_id"),
+                task_text=str(body.get("task_text") or ""),
+                work_min=int(body.get("work_min") or 25),
+                break_min=int(body.get("break_min") or 5),
+            )
+        except (TypeError, ValueError) as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        service._last_focus_bucket = -1
+        service._last_focus_push_bucket = -1
+        switch_now = bool(body.get("switch_now", True))
+        if switch_now:
+            frame = service.switch_mode("focus", force_full=True, source="web:focus")
+        else:
+            frame = service.rebuild_frame(refresh_mode="partial", notify=True, push=service.storage.get_active_mode() == "focus")
+        service.log("WEB", "POST", "/api/focus/start", 200, f"{focus['task_text'][:36]} ({focus['work_sec'] // 60} мин)")
+        return jsonify({"ok": True, "focus": focus, "active_mode": frame.mode, "frame_hash": frame.frame_hash})
+
+    @app.route("/api/focus/stop", methods=["POST"])
+    def api_focus_stop() -> Response:
+        focus = service.storage.stop_focus()
+        service._last_focus_bucket = -1
+        service._last_focus_push_bucket = -1
+        if service.storage.get_active_mode() == "focus":
+            prev = service.storage.get_previous_mode()
+            frame = service.switch_mode(prev, force_full=True, source="web:focus_stop")
+        else:
+            frame = service.rebuild_frame(refresh_mode="partial", notify=True, push=True)
+        service.log("WEB", "POST", "/api/focus/stop", 200, f"Остановлено → {frame.mode}")
+        return jsonify({"ok": True, "focus": focus, "active_mode": frame.mode, "frame_hash": frame.frame_hash})
 
     # ---------- To-Do API ----------
     @app.route("/api/todos/display-filter", methods=["GET", "POST"])

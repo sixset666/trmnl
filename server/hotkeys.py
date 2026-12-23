@@ -22,6 +22,7 @@ VK_2 = 0x32
 VK_3 = 0x33
 VK_4 = 0x34
 VK_5 = 0x35
+VK_6 = 0x36
 VK_LEFT = 0x25
 VK_RIGHT = 0x27
 VK_R = 0x52
@@ -32,6 +33,7 @@ HOTKEY_BINDINGS: list[tuple[int, int, int, str, str]] = [
     (3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_3, "2fa", "Ctrl+Alt+3"),
     (4, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_4, "dashboard", "Ctrl+Alt+4"),
     (8, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_5, "agent", "Ctrl+Alt+5"),
+    (9, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_6, "focus", "Ctrl+Alt+6"),
     (5, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT, "next", "Ctrl+Alt+→"),
     (6, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_LEFT, "prev", "Ctrl+Alt+←"),
     (7, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_R, "refresh", "Ctrl+Alt+R"),

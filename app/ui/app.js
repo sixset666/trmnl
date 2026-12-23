@@ -17,6 +17,18 @@
     "июля", "августа", "сентября", "октября", "ноября", "декабря",
   ];
 
+  const APP_VERSION = "1.4.0";
+  const EMPTY_CAT_QUOTES = [
+    ["Все делюги порешаны!", "Кот официально разрешает выпить кофе и почиллить."],
+    ["Чисто, как у босса!", "Ни одной горящей задачи. Можно накинуть планов или отдыхать."],
+    ["Список пуст — настрой топ", "Если что, даже без сети заметка сохранится локально и улетит на E-Ink."],
+  ];
+  const CAT_DONE_TOASTS = [
+    "Кот одобряет! Важная делюга закрыта",
+    "Красавчик! +1 к авторитету босса",
+    "Чётко порешано! Так держать",
+  ];
+
   let state = {
     settings: {
       server_url: "http://192.168.100.64:8090",
@@ -30,7 +42,11 @@
     lists: [],
     todos: [],
     sync_status: { online: false, syncing: false, pending_count: 0, last_sync_ms: null, last_error: null, server_url: "" },
+    stats: { total_completed: 0, streak_days: 0, rank_level: 1, rank_title: "Стажёр по делюгам", rank_short: "Стажёр", next_rank_at: 5 },
+    focus: { active: false, phase: "work", task_id: null, task_text: "", work_sec: 1500, break_sec: 300, ends_at: null, remaining_sec: 1500 },
   };
+  let lastRankLevel = null;
+  let focusTickTimer = null;
   let latestUpdateInfo = null;
   let activeView = "my_day";
   let selectedTodoId = null;
@@ -323,7 +339,18 @@
     const empty = $("emptyState");
     if (!pending.length && !done.length) {
       empty.style.display = "block";
-      $("emptyTitle").textContent = searchQuery.trim() ? "Ничего не найдено" : "Здесь пока чисто";
+      const catImg = $("emptyCatImg");
+      const emptySub = $("emptySub");
+      if (searchQuery.trim()) {
+        if (catImg) catImg.src = "cat/search.png";
+        $("emptyTitle").textContent = "Кот искал, но ничего не нашёл";
+        if (emptySub) emptySub.textContent = "Попробуйте другой запрос или проверьте остальные списки.";
+      } else {
+        if (catImg) catImg.src = "cat/chill.png";
+        const idx = (new Date().getHours() + activeView.length) % EMPTY_CAT_QUOTES.length;
+        $("emptyTitle").textContent = EMPTY_CAT_QUOTES[idx][0];
+        if (emptySub) emptySub.textContent = EMPTY_CAT_QUOTES[idx][1];
+      }
     } else {
       empty.style.display = "none";
     }
@@ -438,7 +465,64 @@
       $("syncPillText").textContent = pending ? `Ждёт: ${pending}` : "Офлайн";
     }
 
-    $("deviceSubtitle").textContent = "v1.3.2";
+    renderStatsSubtitle();
+    $("deviceSubtitle").title = `Делюги v${APP_VERSION} • ${state.stats?.rank_title || "Стажёр"} (всего: ${state.stats?.total_completed || 0})`;
+  }
+
+  function renderStatsSubtitle() {
+    const st = state.stats || {};
+    const rankShort = st.rank_short || "Стажёр";
+    const streak = st.streak_days || 0;
+    const crown = st.has_crown ? "♛ " : "";
+    $("deviceSubtitle").textContent = `${crown}${rankShort} • ${streak} дн.`;
+  }
+
+  function triggerCatPop(important, rankedUpTitle) {
+    const logo = $("logoImg");
+    if (logo) {
+      logo.classList.remove("cat-pop");
+      void logo.offsetWidth;
+      logo.classList.add("cat-pop");
+    }
+    if (rankedUpTitle) {
+      showToast(`Новый ранг: ${rankedUpTitle}!`);
+    } else if (important) {
+      const msg = CAT_DONE_TOASTS[Math.floor(Math.random() * CAT_DONE_TOASTS.length)];
+      showToast(msg);
+    }
+  }
+
+  function renderFocusStrip() {
+    const strip = $("focusStrip");
+    if (!strip) return;
+    const focus = state.focus || {};
+    if (!focus.active) {
+      strip.style.display = "none";
+      return;
+    }
+    strip.style.display = "flex";
+    const rem = focus.ends_at
+      ? Math.max(0, Math.round(Number(focus.ends_at) - Date.now() / 1000))
+      : Number(focus.remaining_sec || 0);
+    const mm = String(Math.floor(rem / 60)).padStart(2, "0");
+    const ss = String(rem % 60).padStart(2, "0");
+    $("focusStripPhase").textContent = focus.phase === "break" ? "Перерыв" : "Фокус • кот следит";
+    $("focusStripTimer").textContent = `${mm}:${ss}`;
+    $("focusStripTask").textContent = focus.task_text || "Фокус-спринт";
+  }
+
+  function pushAndroidWidgetState() {
+    if (!window.DelugiAndroid?.updateWidget) return;
+    try {
+      const today = todayStr();
+      const pendingToday = state.todos.filter(
+        (t) => !t.done && (t.my_day || t.important || t.due_date === today)
+      );
+      pendingToday.sort((a, b) => (a.important === b.important ? 0 : a.important ? -1 : 1));
+      const topText = pendingToday.length ? pendingToday[0].text : "Все делюги порешаны!";
+      const rankShort = state.stats?.rank_short || "Стажёр";
+      window.DelugiAndroid.updateWidget(pendingToday.length, topText, rankShort);
+    } catch (_) {}
   }
 
   function renderAll() {
@@ -449,6 +533,8 @@
     renderTasks();
     renderDetail();
     renderSyncStatus();
+    renderFocusStrip();
+    pushAndroidWidgetState();
   }
 
   function selectView(view) {
@@ -477,17 +563,59 @@
   async function refreshFromBackend() {
     if (!invoke) return;
     state = await invoke("get_state");
+    if (lastRankLevel === null && state.stats?.rank_level) {
+      lastRankLevel = state.stats.rank_level;
+    }
     renderAll();
   }
 
   async function updateTodo(input) {
     if (!invoke) return;
+    const prevTodo = state.todos.find((t) => t.id === input.id);
+    const justCompleted = input.done === true && prevTodo && !prevTodo.done;
+    const wasImportant = !!(prevTodo?.important);
     try {
       const updated = await invoke("update_todo", { input });
-      const idx = state.todos.findIndex((t) => t.id === updated.id);
-      if (idx >= 0) state.todos[idx] = updated;
-      state.sync_status.pending_count = state.todos.filter((t) => t.pending_sync).length;
-      renderAll();
+      if (justCompleted) {
+        await refreshFromBackend();
+        const curLevel = state.stats?.rank_level || 1;
+        const rankedUp = lastRankLevel !== null && curLevel > lastRankLevel ? state.stats?.rank_title : null;
+        lastRankLevel = curLevel;
+        triggerCatPop(wasImportant, rankedUp);
+      } else {
+        const idx = state.todos.findIndex((t) => t.id === updated.id);
+        if (idx >= 0) state.todos[idx] = updated;
+        state.sync_status.pending_count = state.todos.filter((t) => t.pending_sync).length;
+        renderAll();
+      }
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function startFocusFor(todo) {
+    if (!invoke) return;
+    try {
+      const focus = await invoke("start_focus", {
+        taskId: todo?.id || null,
+        taskText: todo?.text || "",
+        workMin: 25,
+        breakMin: 5,
+      });
+      state.focus = focus;
+      renderFocusStrip();
+      showToast("Фокус 25м запущен на E-Ink!");
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function stopFocusNow() {
+    if (!invoke) return;
+    try {
+      state.focus = await invoke("stop_focus");
+      renderFocusStrip();
+      showToast("Фокус остановлен");
     } catch (err) {
       showToast(String(err));
     }
@@ -546,7 +674,7 @@
     const installBtn = $("btnInstallUpdate");
     const banner = $("updateBanner");
     if (!latestUpdateInfo) {
-      line.textContent = "Делюги v1.3.2";
+      line.textContent = `Делюги v${APP_VERSION}`;
       installBtn.style.display = "none";
       banner.style.display = "none";
       return;
@@ -803,6 +931,28 @@
       }
     });
 
+    // Фокус / Помодоро на E-Ink
+    if ($("btnQuickFocus")) {
+      $("btnQuickFocus").addEventListener("click", () => {
+        if (state.focus?.active) {
+          stopFocusNow();
+          return;
+        }
+        const pending = state.todos.filter((t) => !t.done);
+        pending.sort((a, b) => (a.important === b.important ? 0 : a.important ? -1 : 1));
+        startFocusFor(pending[0] || null);
+      });
+    }
+    if ($("btnFocusStop")) {
+      $("btnFocusStop").addEventListener("click", stopFocusNow);
+    }
+    if ($("btnDetailFocus")) {
+      $("btnDetailFocus").addEventListener("click", () => {
+        const todo = state.todos.find((t) => t.id === selectedTodoId);
+        startFocusFor(todo || null);
+      });
+    }
+
     // Настройки
     $("btnSettings").addEventListener("click", openSettings);
     $("btnCloseSettings").addEventListener("click", closeSettings);
@@ -893,6 +1043,23 @@
 
     if (state.settings?.auto_check_updates !== false) {
       setTimeout(() => runCheckUpdate(true), 2000);
+    }
+
+    // Локальное обновление таймера активного фокуса (1 Гц)
+    clearInterval(focusTickTimer);
+    focusTickTimer = setInterval(() => {
+      if (state.focus?.active) {
+        renderFocusStrip();
+      }
+    }, 1000);
+
+    // Обработка кнопки «+» на Android-виджете
+    window.__delugiQuickAdd = () => {
+      selectView("my_day");
+      setTimeout(() => $("quickAddInput")?.focus(), 120);
+    };
+    if (window.DelugiAndroid?.consumeQuickAdd?.()) {
+      window.__delugiQuickAdd();
     }
   }
 

@@ -971,3 +971,14 @@ textarea:focus {
 .log-dir.sync {
   color: #c4b5fd;
 }
+
+.focus-panel {
+  border-color: var(--accent);
+}
+
+.focus-mini-btn {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  line-height: 1;
+}

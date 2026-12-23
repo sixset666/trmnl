@@ -15,10 +15,10 @@
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-head">
         <div class="app-identity">
-          <img class="logo-img" src="logo.png" alt="Делюги" width="34" height="34" />
+          <img class="logo-img" id="logoImg" src="logo.png" alt="Делюги" width="34" height="34" />
           <div>
             <div class="app-title">Делюги</div>
-            <div class="app-sub" id="deviceSubtitle">v1.3.2</div>
+            <div class="app-sub" id="deviceSubtitle">Стажёр • 0 дн.</div>
           </div>
         </div>
         <button class="icon-btn" id="btnSettings" title="Настройки сервера и темы" aria-label="Настройки">
@@ -126,6 +126,13 @@
           <p id="viewSubtitle"></p>
         </div>
         <div class="header-actions">
+          <button class="icon-btn" id="btnQuickFocus" title="Запустить Фокус 25 мин на E-Ink" aria-label="Фокус 25 минут">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="13" r="8"></circle>
+              <path d="M12 9v4l2.5 2.5"></path>
+              <path d="M9 2h6"></path>
+            </svg>
+          </button>
           <button class="icon-btn" id="btnThemeToggle" title="Переключить тему" aria-label="Переключить тему">
             <svg id="themeIconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
@@ -149,6 +156,19 @@
           </button>
         </div>
       </header>
+
+      <!-- Полоса активного режима Фокус / Помодоро -->
+      <div class="focus-strip" id="focusStrip" style="display:none;">
+        <img class="focus-strip-cat" src="cat/focus.png" alt="Кот следит" width="34" height="34" />
+        <div class="focus-strip-info">
+          <div class="focus-strip-top">
+            <span class="focus-strip-phase" id="focusStripPhase">Фокус</span>
+            <span class="focus-strip-timer" id="focusStripTimer">25:00</span>
+          </div>
+          <div class="focus-strip-task" id="focusStripTask">—</div>
+        </div>
+        <button type="button" class="btn-secondary btn-xs" id="btnFocusStop">Стоп</button>
+      </div>
 
       <!-- Строка быстрого создания задачи (как в Microsoft To Do) -->
       <form class="quick-add" id="quickAddForm">
@@ -185,12 +205,9 @@
         <div class="task-list" id="activeTasksList"></div>
 
         <div class="empty-state" id="emptyState" style="display:none;">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="4" y="4" width="16" height="16" rx="3"></rect>
-            <polyline points="8.5 12.5 11 15 16 9.5"></polyline>
-          </svg>
-          <div class="empty-title" id="emptyTitle">Здесь пока чисто</div>
-          <div class="empty-sub">Добавьте задачу выше — даже без сети она сохранится и улетит на E-Ink при появлении сервера.</div>
+          <img class="empty-cat-img" id="emptyCatImg" src="cat/chill.png" alt="Деловой кот" width="144" height="144" />
+          <div class="empty-title" id="emptyTitle">Все делюги порешаны!</div>
+          <div class="empty-sub" id="emptySub">Добавьте задачу выше — даже без сети она сохранится и улетит на E-Ink при появлении сервера.</div>
         </div>
 
         <div class="completed-section" id="completedSection" style="display:none;">
@@ -245,6 +262,11 @@
         </div>
 
         <div class="detail-card detail-actions">
+          <button type="button" class="detail-row-btn focus-row-btn" id="btnDetailFocus">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"></circle><path d="M12 9v4l2.5 2.5"></path><path d="M9 2h6"></path></svg>
+            <span id="detailFocusLabel">Фокус 25 мин на E-Ink</span>
+          </button>
+
           <button type="button" class="detail-row-btn" id="btnDetailMyDay">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M2 12h2M20 12h2"></path></svg>
             <span id="detailMyDayLabel">Добавить в «Мой день»</span>
@@ -308,7 +330,7 @@
         <div class="settings-section-title">Приложение и обновления</div>
 
         <div class="update-box">
-          <div class="update-status-line" id="updateStatusLine">Делюги v1.3.2</div>
+          <div class="update-status-line" id="updateStatusLine">Делюги v1.4.0</div>
           <div class="field-row">
             <button type="button" class="btn-secondary" id="btnCheckUpdate">Проверить обновления</button>
             <button type="button" class="btn-primary" id="btnInstallUpdate" style="display:none;">Установить</button>

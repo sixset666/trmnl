@@ -10,7 +10,7 @@ import json
 import socket
 import threading
 
-from .config import DISCOVERY_UDP_PORT
+from .config import APP_VERSION, DISCOVERY_UDP_PORT
 
 DISCOVER_PREFIXES = (b"DELUGI_DISCOVER", b"TRMNL_DISCOVER")
 
@@ -18,7 +18,7 @@ DISCOVER_PREFIXES = (b"DELUGI_DISCOVER", b"TRMNL_DISCOVER")
 class DiscoveryResponder:
     """Фоновый UDP-ответчик для автоматического поиска сервера клиентами."""
 
-    def __init__(self, http_port: int, udp_port: int = DISCOVERY_UDP_PORT, version: str = "1.3.2") -> None:
+    def __init__(self, http_port: int, udp_port: int = DISCOVERY_UDP_PORT, version: str = APP_VERSION) -> None:
         self.http_port = int(http_port)
         self.udp_port = int(udp_port)
         self.version = version

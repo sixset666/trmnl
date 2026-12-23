@@ -379,7 +379,7 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
             {
                 "ok": True,
                 "service": "trmnl",
-                "version": "1.3.0",
+                "version": "1.3.2",
                 "server_time_ms": int(time.time() * 1000),
                 "active_mode": service.storage.get_active_mode(),
             }

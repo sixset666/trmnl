@@ -85,7 +85,14 @@
   }
 
   function applyTheme(theme) {
-    document.documentElement.setAttribute("data-theme", theme === "dark" ? "dark" : "light");
+    const isDark = theme === "dark";
+    document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+    const moon = $("themeIconMoon");
+    const sun = $("themeIconSun");
+    if (moon && sun) {
+      moon.style.display = isDark ? "none" : "block";
+      sun.style.display = isDark ? "block" : "none";
+    }
   }
 
   function applyAccentForView() {
@@ -132,6 +139,7 @@
       dot.className = "list-dot";
       dot.style.background = lst.color || "#2564cf";
       const title = document.createElement("span");
+      title.className = "nav-label";
       title.textContent = lst.title;
       const cnt = document.createElement("span");
       cnt.className = "nav-count";
@@ -430,7 +438,7 @@
       $("syncPillText").textContent = pending ? `Ждёт: ${pending}` : "Офлайн";
     }
 
-    $("deviceSubtitle").textContent = state.settings?.device_name || "Локальные заметки";
+    $("deviceSubtitle").textContent = "v1.3.2";
   }
 
   function renderAll() {
@@ -514,15 +522,21 @@
     }
   }
 
+  function renderConnStatusInModal() {
+    const st = state.sync_status || {};
+    const el = $("connStatusLine");
+    if (!el) return;
+    if (st.online) {
+      el.textContent = `Подключено: ${st.server_url || state.settings?.server_url || "—"}`;
+    } else {
+      el.textContent = "Не подключено — нажмите «Найти экран в Wi-Fi»";
+    }
+  }
+
   function openSettings() {
     $("setServerUrl").value = state.settings.server_url || "";
-    $("setPollInterval").value = state.settings.poll_interval_sec || 5;
-    $("setDeviceName").value = state.settings.device_name || "";
-    $("setTheme").value = state.settings.theme || "light";
-    $("setGithubRepo").value = state.settings.github_repo || "sixset666/trmnl";
-    $("setGithubToken").value = state.settings.github_token || "";
-    $("setAutoCheck").checked = state.settings.auto_check_updates !== false;
-    $("testConnResult").textContent = "Телефон и ПК должны быть в одной Wi-Fi сети с сервером.";
+    $("testConnResult").textContent = "Ищет запущенный сервер TRMNL в вашей локальной сети автоматически.";
+    renderConnStatusInModal();
     renderUpdateUi();
     $("settingsModal").classList.add("open");
   }
@@ -532,7 +546,7 @@
     const installBtn = $("btnInstallUpdate");
     const banner = $("updateBanner");
     if (!latestUpdateInfo) {
-      line.textContent = "Текущая версия: v1.3.1";
+      line.textContent = "Делюги v1.3.2";
       installBtn.style.display = "none";
       banner.style.display = "none";
       return;
@@ -775,47 +789,73 @@
     $("btnSyncSidebar").addEventListener("click", doSyncNow);
     $("btnSyncMobile").addEventListener("click", doSyncNow);
 
+    // Быстрый переключатель темы в правом верхнем углу
+    $("btnThemeToggle").addEventListener("click", async () => {
+      const nextTheme = state.settings?.theme === "dark" ? "light" : "dark";
+      applyTheme(nextTheme);
+      state.settings.theme = nextTheme;
+      if (invoke) {
+        try {
+          state.settings = await invoke("toggle_theme", { theme: nextTheme });
+        } catch (err) {
+          showToast(String(err));
+        }
+      }
+    });
+
     // Настройки
     $("btnSettings").addEventListener("click", openSettings);
     $("btnCloseSettings").addEventListener("click", closeSettings);
-    $("btnCancelSettings").addEventListener("click", closeSettings);
     $("settingsModal").addEventListener("click", (e) => {
       if (e.target === $("settingsModal")) closeSettings();
     });
 
-    $("btnTestConn").addEventListener("click", async () => {
+    // Автопоиск сервера в локальной сети (UDP discovery)
+    $("btnDiscoverServer").addEventListener("click", async () => {
       if (!invoke) return;
-      $("testConnResult").textContent = "Проверка…";
+      const btn = $("btnDiscoverServer");
+      btn.disabled = true;
+      btn.textContent = "Поиск…";
+      $("testConnResult").textContent = "Сканирую локальную сеть (UDP 41890)…";
       try {
-        const res = await invoke("test_connection", { serverUrl: $("setServerUrl").value });
-        $("testConnResult").textContent = res.ok
-          ? `Доступен (${res.latency_ms} мс)`
-          : res.message;
+        const found = await invoke("discover_server");
+        if (found) {
+          await refreshFromBackend();
+          $("setServerUrl").value = found.url;
+          $("testConnResult").textContent = `Найден и подключён: ${found.url}`;
+          renderConnStatusInModal();
+          showToast(`Подключено к ${found.ip}`);
+        } else {
+          $("testConnResult").textContent = "Экран не найден. Убедитесь, что ПК и телефон в одной Wi-Fi сети и запущен сервер.";
+        }
       } catch (err) {
         $("testConnResult").textContent = String(err);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Найти экран в Wi-Fi";
       }
     });
 
+    // Ручной ввод адреса (в <details>)
     $("settingsForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!invoke) return;
+      const newUrl = $("setServerUrl").value.trim();
+      if (!newUrl) return;
       try {
         const saved = await invoke("update_settings", {
           settings: {
-            server_url: $("setServerUrl").value.trim(),
-            poll_interval_sec: Number($("setPollInterval").value) || 5,
-            device_name: $("setDeviceName").value.trim() || "Делюги",
-            theme: $("setTheme").value,
-            github_repo: $("setGithubRepo").value.trim() || "sixset666/trmnl",
-            github_token: $("setGithubToken").value.trim(),
-            auto_check_updates: $("setAutoCheck").checked,
+            ...state.settings,
+            server_url: newUrl,
           },
         });
         state.settings = saved;
-        applyTheme(saved.theme);
-        closeSettings();
-        showToast("Настройки сохранены");
+        $("testConnResult").textContent = `Подключение к ${saved.server_url}…`;
+        const st = await invoke("sync_now");
+        state.sync_status = st;
         renderSyncStatus();
+        renderConnStatusInModal();
+        showToast(st.online ? "Подключено!" : "Адрес сохранён, сервер пока недоступен");
       } catch (err) {
         showToast(String(err));
       }

@@ -161,8 +161,32 @@ pub fn spawn_sync_worker(app: AppHandle, store: Arc<LocalStore>, handle: SyncHan
     tauri::async_runtime::spawn(async move {
         // Небольшая пауза при старте, чтобы UI успел подписаться на события
         tokio::time::sleep(Duration::from_millis(600)).await;
+        let mut failed_streak: u32 = 0;
+        let mut last_discovery = Instant::now() - Duration::from_secs(60);
+
         loop {
-            handle.sync_once(&app, &store).await;
+            let st = handle.sync_once(&app, &store).await;
+            if st.online {
+                failed_streak = 0;
+            } else {
+                failed_streak = failed_streak.saturating_add(1);
+                // Если сервер не отвечает — раз в 30 сек пробуем найти его в локальной сети по UDP
+                if failed_streak >= 2 && last_discovery.elapsed() >= Duration::from_secs(30) {
+                    last_discovery = Instant::now();
+                    if let Ok(Some(found)) = tokio::task::spawn_blocking(crate::discovery::discover_server).await {
+                        let mut settings = store.get_settings();
+                        if settings.server_url != found.url {
+                            settings.server_url = found.url;
+                            if store.update_settings(settings).is_ok() {
+                                let _ = app.emit("data-updated", store.snapshot());
+                                handle.sync_once(&app, &store).await;
+                                failed_streak = 0;
+                            }
+                        }
+                    }
+                }
+            }
+
             let interval = store.get_settings().poll_interval_sec.clamp(2, 120);
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(interval)) => {},

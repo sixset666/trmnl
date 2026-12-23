@@ -1,4 +1,5 @@
 mod commands;
+mod discovery;
 mod models;
 mod store;
 mod sync;
@@ -44,6 +45,8 @@ pub fn run() {
             commands::sync_now,
             commands::check_update,
             commands::install_update,
+            commands::discover_server,
+            commands::toggle_theme,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Делюги");

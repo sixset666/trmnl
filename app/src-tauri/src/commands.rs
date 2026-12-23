@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, State};
 
+use crate::discovery::{self, DiscoveredServer};
 use crate::models::{
     AppSettings, AppSnapshot, CreateTodoInput, PingResult, SyncStatus, TodoItem, TodoList,
     UpdateInfo, UpdateInstallResult, UpdateTodoInput,
@@ -100,4 +101,32 @@ pub async fn install_update(
 ) -> Result<UpdateInstallResult, String> {
     let settings = state.store.get_settings();
     updater::download_and_install_update(&app, state.sync.http_client(), &settings, &info).await
+}
+
+#[tauri::command]
+pub async fn discover_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<DiscoveredServer>, String> {
+    let found = tokio::task::spawn_blocking(discovery::discover_server)
+        .await
+        .map_err(|e| format!("Ошибка поиска сервера: {e}"))?;
+    if let Some(ref srv) = found {
+        let mut settings = state.store.get_settings();
+        settings.server_url = srv.url.clone();
+        state.store.update_settings(settings)?;
+        state.sync.sync_once(&app, &state.store).await;
+    }
+    Ok(found)
+}
+
+#[tauri::command]
+pub fn toggle_theme(state: State<'_, AppState>, theme: String) -> Result<AppSettings, String> {
+    let mut settings = state.store.get_settings();
+    settings.theme = if theme == "dark" {
+        "dark".to_string()
+    } else {
+        "light".to_string()
+    };
+    state.store.update_settings(settings)
 }

@@ -13,9 +13,10 @@ SCREEN_WIDTH = 800
 SCREEN_HEIGHT = 480
 FRAME_BYTES = (SCREEN_WIDTH * SCREEN_HEIGHT) // 8  # 48000 байт
 
-# Параметры HTTP-сервера
+# Параметры HTTP-сервера и UDP-автообнаружения в локальной сети
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8090
+DISCOVERY_UDP_PORT = 41890
 
 # Допустимые режимы экрана
 MODES = ("todo", "weather", "2fa", "dashboard", "agent")
@@ -89,15 +90,30 @@ def resolve_font_path(variant: str) -> str | None:
 
 
 def detect_lan_ip() -> str:
-    """Определяет локальный IP-адрес ПК в LAN для настройки прошивки ESP32."""
+    """Определяет реальный LAN IPv4 (приоритет 192.168.* -> 10.* -> остальные, избегая VPN/Docker 172.*)."""
+    candidates: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip or ip.startswith("127.") or ip.startswith("169.254."):
+                continue
+            if ip not in candidates:
+                candidates.append(ip)
+    except OSError:
+        pass
+
+    for prefix in ("192.168.", "10."):
+        for ip in candidates:
+            if ip.startswith(prefix):
+                return ip
+    if candidates:
+        return candidates[0]
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.connect(("8.8.8.8", 80))
         return sock.getsockname()[0]
     except OSError:
-        try:
-            return socket.gethostbyname(socket.gethostname())
-        except OSError:
-            return "127.0.0.1"
+        return "127.0.0.1"
     finally:
         sock.close()

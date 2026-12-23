@@ -6,7 +6,8 @@ import argparse
 import sys
 
 from server.app import create_app
-from server.config import DEFAULT_HOST, DEFAULT_PORT
+from server.config import DEFAULT_HOST, DEFAULT_PORT, DISCOVERY_UDP_PORT
+from server.discovery import DiscoveryResponder
 from server.hotkeys import HotkeyListener
 
 
@@ -27,6 +28,8 @@ def main() -> None:
 
     args = parse_args()
     app, service = create_app(port=args.port, start_bg=True)
+    discovery = DiscoveryResponder(http_port=args.port, udp_port=DISCOVERY_UDP_PORT)
+    discovery_ok = discovery.start()
 
     hotkey_listener: HotkeyListener | None = None
     if not args.no_hotkeys:
@@ -43,6 +46,7 @@ def main() -> None:
     print(f"  Адрес для прошивки ESP32:  http://{service.lan_ip}:{args.port}")
     print("  API кадра для ESP32:       GET /api/device/frame.bin (48 000 байт)")
     print("  Heartbeat от ESP32:        POST /api/device/heartbeat")
+    print(f"  UDP автопоиск клиентов:    порт {DISCOVERY_UDP_PORT} ({'активен' if discovery_ok else 'ошибка'})")
     print("=" * 60)
 
     try:
@@ -50,6 +54,7 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nОстановка сервера...")
     finally:
+        discovery.stop()
         if hotkey_listener:
             hotkey_listener.stop()
         service.stop_background_loop()

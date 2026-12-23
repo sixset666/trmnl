@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TRMNL 7.5" E-Ink — Эмулятор и панель управления</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark"></div>
+      <div>
+        <h1>TRMNL 7.5" E-Ink</h1>
+        <p class="subtitle">Эмулятор Waveshare 7.5" V2 (800×480, 1-bit) • 48 000 байт/кадр</p>
+      </div>
+    </div>
+    <div class="topbar-status">
+      <span id="sseBadge" class="pill pill-muted">SSE: подключение…</span>
+      <span id="deviceBadge" class="pill pill-muted">ESP32: ожидание</span>
+      <span class="pill pill-outline">LAN: <code id="lanUrl">{{ server_lan_url }}</code></span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Левая зона: виртуальный 7.5" E-Ink экран -->
+    <section class="emulator-column">
+      <div class="toolbar">
+        <div class="mode-buttons" id="modeButtons">
+          <button class="btn-mode" data-mode="todo"><span class="kbd">1</span> Задачи</button>
+          <button class="btn-mode" data-mode="weather"><span class="kbd">2</span> Погода</button>
+          <button class="btn-mode" data-mode="2fa"><span class="kbd">3</span> 2FA</button>
+          <button class="btn-mode" data-mode="dashboard"><span class="kbd">4</span> Обзор</button>
+          <button class="btn-mode" data-mode="agent"><span class="kbd">5</span> Агент</button>
+        </div>
+        <div class="toolbar-actions">
+          <button id="btnRefresh" class="btn btn-secondary" title="Полное обновление с очисткой E-Ink (Ctrl+Alt+R)">⟳ Очистить</button>
+          <button id="btnPaperMode" class="btn btn-secondary active" title="Оттенок тёплой электронной бумаги">Бумага</button>
+          <button id="btnScaleMode" class="btn btn-secondary" title="Переключить масштаб 1:1 (800×480) / Вписать">Вписать</button>
+        </div>
+      </div>
+
+      <div class="bezel-wrapper" id="bezelWrapper">
+        <div class="eink-bezel">
+          <div class="eink-viewport paper-tone" id="einkViewport">
+            <img
+              id="einkFrame"
+              src="/api/device/frame.png"
+              width="800"
+              height="480"
+              alt="TRMNL 7.5 E-Ink Screen"
+              draggable="false"
+            />
+            <div class="refresh-flash" id="refreshFlash"></div>
+          </div>
+          <div class="bezel-caption">
+            <span>WAVESHARE 7.5" E-PAPER • 800×480 • 1-BIT MONO</span>
+            <span id="frameMeta">hash: — • 48 000 Б</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hotkeys-strip">
+        <div class="hotkeys-title">Глобальные хоткеи Windows:</div>
+        <div class="hotkeys-items" id="hotkeysList"></div>
+      </div>
+    </section>
+
+    <!-- Правая зона: вкладки управления -->
+    <aside class="panel-column">
+      <nav class="tabs tabs-5">
+        <button class="tab active" data-tab="todo">Задачи</button>
+        <button class="tab" data-tab="weather">Погода</button>
+        <button class="tab" data-tab="2fa">2FA</button>
+        <button class="tab" data-tab="device">ESP32</button>
+        <button class="tab" data-tab="ai">AI & MCP</button>
+      </nav>
+
+      <!-- Вкладка: Задачи -->
+      <section class="tab-pane active" id="tab-todo">
+        <div class="settings-box">
+          <label class="field-label" for="todoDisplayFilter">Что выводить на 7.5" E-Ink экран</label>
+          <select id="todoDisplayFilter" style="width: 100%; margin-top: 6px;">
+            <option value="my_day_important">Мой день + Важные</option>
+            <option value="my_day">Только Мой день</option>
+            <option value="all">Все активные задачи</option>
+          </select>
+        </div>
+        <form id="todoForm" class="stack-form">
+          <div class="row">
+            <input id="todoText" type="text" placeholder="Новая задача…" required />
+            <select id="todoPriority" title="Приоритет">
+              <option value="normal">Обычная</option>
+              <option value="high">Важная !</option>
+            </select>
+            <button type="submit" class="btn btn-primary">Добавить</button>
+          </div>
+        </form>
+        <div class="hint-line">Синхронизация с приложением <strong>TRMNL Tasks</strong> (Windows / Android): <code>POST /api/sync</code>.</div>
+        <ul id="todoList" class="item-list"></ul>
+      </section>
+
+      <!-- Вкладка: Погода -->
+      <section class="tab-pane" id="tab-weather">
+        <form id="weatherForm" class="stack-form">
+          <label class="field-label" for="weatherCity">Город (Open-Meteo, без API-ключа)</label>
+          <div class="row">
+            <input id="weatherCity" type="text" placeholder="Москва, Казань, Берлин…" required />
+            <select id="weatherUnits">
+              <option value="C">°C</option>
+              <option value="F">°F</option>
+            </select>
+            <button type="submit" class="btn btn-primary">Сохранить</button>
+          </div>
+        </form>
+        <div class="weather-summary" id="weatherSummary">Загрузка прогноза…</div>
+        <button id="btnWeatherRefresh" class="btn btn-secondary btn-full">Обновить прогноз сейчас</button>
+      </section>
+
+      <!-- Вкладка: 2FA -->
+      <section class="tab-pane" id="tab-2fa">
+        <div class="settings-box">
+          <div class="row space-between">
+            <label for="totpAutoHide">Автоскрытие 2FA (сек, 0 = выкл.)</label>
+            <div class="row-compact">
+              <input id="totpAutoHide" type="number" min="0" max="600" value="60" style="width: 78px;" />
+              <button id="btnSaveAutoHide" class="btn btn-secondary">OK</button>
+            </div>
+          </div>
+          <div class="hint-line" id="autoHideHint">E-Ink сохраняет изображение без питания — держите автоскрытие включённым.</div>
+        </div>
+
+        <button id="btnOpenImportModal" class="btn btn-primary btn-full" style="margin-top: 0; margin-bottom: 12px;">
+          Импорт из Authenticator (otpauth-migration / QR)
+        </button>
+
+        <form id="totpForm" class="stack-form">
+          <label class="field-label">Добавить аккаунт (Base32 или <code>otpauth://</code>)</label>
+          <input id="totpUri" type="text" placeholder="otpauth://totp/GitHub:me?secret=..." />
+          <div class="divider-text">или вручную</div>
+          <div class="row">
+            <input id="totpIssuer" type="text" placeholder="Сервис (GitHub)" />
+            <input id="totpLabel" type="text" placeholder="Логин (необяз.)" />
+          </div>
+          <div class="row">
+            <input id="totpSecret" type="text" placeholder="Base32 секрет" />
+            <button type="submit" class="btn btn-primary">Добавить</button>
+          </div>
+        </form>
+
+        <div id="totpList" class="item-list"></div>
+      </section>
+
+      <!-- Вкладка: ESP32 & HTTP -->
+      <section class="tab-pane" id="tab-device">
+        <div class="device-card" id="deviceCard">
+          <div class="kv"><span>Статус платы</span><strong id="devStatus">Ожидание</strong></div>
+          <div class="kv"><span>IP / Push-порт</span><strong id="devIp">—</strong></div>
+          <div class="kv"><span>Wi-Fi RSSI</span><strong id="devRssi">—</strong></div>
+          <div class="kv"><span>Свободно RAM</span><strong id="devHeap">—</strong></div>
+          <div class="kv"><span>Прошивка</span><strong id="devFw">—</strong></div>
+          <div class="kv"><span>Последний обмен</span><strong id="devSeen">—</strong></div>
+        </div>
+
+        <div class="row" style="margin-top: 10px;">
+          <button id="btnSimHeartbeat" class="btn btn-primary" style="flex:1;">Симулировать цикл ESP32</button>
+          <a href="/api/device/frame.bin" download="frame_800x480.bin" class="btn btn-secondary">Скачать .bin (48 КБ)</a>
+        </div>
+
+        <div class="api-endpoints">
+          <div><code>POST /api/device/heartbeat</code> — телеметрия и проверка hash</div>
+          <div><code>GET  /api/device/frame.bin</code> — сырой 1-bit кадр (48 000 Б)</div>
+          <div><code>POST /api/device/event</code> — события с платы (кнопки/ошибки)</div>
+          <div><code>POST http://&lt;ESP32_IP&gt;/refresh</code> — мгновенный push с ПК</div>
+        </div>
+
+        <h3 class="section-h">Журнал HTTP-обмена</h3>
+        <div class="log-box" id="logBox"></div>
+      </section>
+
+      <!-- Вкладка: AI & MCP -->
+      <section class="tab-pane" id="tab-ai">
+        <div class="settings-box">
+          <div class="row space-between">
+            <span class="field-label">MCP-сервер для ИИ-агента</span>
+            <span id="mcpCounts" class="todo-meta-chip">17 tools • 3 res</span>
+          </div>
+          <div style="margin-top: 6px; font-size: 12px;">
+            HTTP: <code id="mcpHttpUrl">http://127.0.0.1:8090/mcp</code>
+          </div>
+          <div class="row" style="margin-top: 8px;">
+            <button id="btnCopyMcpHttp" type="button" class="btn btn-secondary" style="flex:1; font-size:12px;">Копировать HTTP конфиг</button>
+            <button id="btnCopyMcpStdio" type="button" class="btn btn-secondary" style="flex:1; font-size:12px;">Копировать stdio конфиг</button>
+          </div>
+        </div>
+
+        <button id="btnTestAgentScreen" type="button" class="btn btn-secondary btn-full" style="margin-top: 0; margin-bottom: 10px;">
+          Отправить тестовый брифинг на экран [5] Агент
+        </button>
+
+        <form id="aiCommandForm" class="stack-form" style="margin-bottom: 12px;">
+          <label class="field-label" for="aiCommandInput">Быстрая команда агенту (MCP / AI)</label>
+          <div class="row">
+            <input id="aiCommandInput" type="text" placeholder="напр. покажи погоду или выведи на экран Привет!" />
+            <button type="submit" class="btn btn-primary">Выполнить</button>
+          </div>
+          <div id="aiCommandResult" class="hint-line" style="margin: 2px 0 0;"></div>
+        </form>
+
+        <form id="aiConfigForm" class="stack-form" style="border-top: 1px solid var(--border); padding-top: 12px;">
+          <label class="field-label">LLM-шлюз (для AI-кнопок на ПК и Android)</label>
+          <select id="aiProvider">
+            <option value="openai_compat">OpenAI-совместимый (Ollama / LM Studio / OpenAI)</option>
+            <option value="gemini">Google Gemini API</option>
+          </select>
+          <input id="aiBaseUrl" type="text" placeholder="http://127.0.0.1:11434/v1" />
+          <div class="row">
+            <input id="aiModel" type="text" placeholder="Модель (qwen2.5:7b / gemini-2.5-flash)" />
+          </div>
+          <input id="aiApiKey" type="password" placeholder="API Key (для Ollama не нужен)" />
+          <div class="hint-line" id="aiKeyHint" style="margin: 0;"></div>
+          <label class="check-inline">
+            <input id="aiAllow2fa" type="checkbox" />
+            <span>Разрешить MCP читать коды 2FA (не рекомендуется)</span>
+          </label>
+          <div class="row">
+            <button id="btnTestAi" type="button" class="btn btn-secondary" style="flex:1;">Проверить LLM</button>
+            <button type="submit" class="btn btn-primary" style="flex:1;">Сохранить</button>
+          </div>
+          <div id="aiTestResult" class="hint-line" style="margin: 0;"></div>
+        </form>
+
+        <details style="margin-top: 12px;">
+          <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:var(--text-muted);">Доступные MCP-инструменты</summary>
+          <div id="mcpToolsList" class="mcp-tools-list"></div>
+        </details>
+      </section>
+    </aside>
+  </main>
+
+  <div id="importModal" class="modal-backdrop" aria-hidden="true">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
+      <div class="modal-head">
+        <div>
+          <h2 id="importModalTitle">Импорт 2FA из Authenticator</h2>
+          <p class="modal-sub">Поддерживаются пакеты Google Authenticator <code>otpauth-migration://</code>, обычные <code>otpauth://</code> и скриншоты QR-кода.</p>
+        </div>
+        <button id="btnCloseImportModal" class="modal-close" type="button" title="Закрыть">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <label class="dropzone" id="qrDropzone" for="qrFileInput">
+          <input id="qrFileInput" type="file" accept="image/*" hidden />
+          <div class="dropzone-title">Перетащите скриншот QR-кода, нажмите для выбора или вставьте Ctrl+V</div>
+          <div class="dropzone-hint" id="qrDecodeStatus">Обработка выполняется локально в браузере, картинка никуда не отправляется.</div>
+        </label>
+
+        <label class="field-label" for="importUriInput" style="display:block; margin-top: 12px;">
+          Или вставьте одну / несколько ссылок (по одной на строку)
+        </label>
+        <textarea id="importUriInput" rows="3" placeholder="otpauth-migration://offline?data=..."></textarea>
+
+        <div class="row" style="margin-top: 10px; justify-content: space-between; flex-wrap: wrap;">
+          <button id="btnParseImport" class="btn btn-primary" type="button">Разобрать и предпросмотр</button>
+          <label class="check-inline">
+            <input id="chkRemoveDemo" type="checkbox" />
+            <span>Удалить демо-аккаунты при импорте</span>
+          </label>
+        </div>
+
+        <div id="importError" class="inline-error" style="display:none;"></div>
+
+        <div id="importPreviewWrap" style="display:none; margin-top: 14px;">
+          <div class="row space-between" style="margin-bottom: 8px;">
+            <strong id="importSummaryText" style="font-size: 13px;">Найдено аккаунтов: 0</strong>
+            <div class="row-compact">
+              <button id="btnSelectAllImport" class="btn btn-secondary" type="button" style="padding:4px 8px; font-size:12px;">Выбрать новые</button>
+              <button id="btnSelectNoneImport" class="btn btn-secondary" type="button" style="padding:4px 8px; font-size:12px;">Снять все</button>
+            </div>
+          </div>
+          <div class="preview-table-wrap">
+            <table class="preview-table">
+              <thead>
+                <tr>
+                  <th style="width:32px;"></th>
+                  <th>Сервис / Аккаунт</th>
+                  <th style="width:92px;">Код</th>
+                  <th style="width:140px;">Статус</th>
+                </tr>
+              </thead>
+              <tbody id="importPreviewBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="btnCancelImport" class="btn btn-secondary" type="button">Отмена</button>
+        <button id="btnCommitImport" class="btn btn-primary" type="button" disabled>Импортировать выбранные (0)</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/vendor/jsQR.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

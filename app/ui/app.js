@@ -1,0 +1,860 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  const invoke = window.__TAURI__?.core?.invoke;
+  const listen = window.__TAURI__?.event?.listen;
+
+  const LIST_COLORS = ["#2564cf", "#1f7a54", "#8a4b08", "#6f42c1", "#c4314b", "#0d7490"];
+  const VIEW_ACCENTS = {
+    my_day: "#2564cf",
+    important: "#c4314b",
+    planned: "#1f7a54",
+    tasks: "#3b5998",
+  };
+  const WEEKDAYS_RU = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
+  const MONTHS_GEN_RU = [
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+  ];
+
+  let state = {
+    settings: { server_url: "http://192.168.100.64:8090", poll_interval_sec: 5, device_name: "TRMNL", theme: "light" },
+    lists: [],
+    todos: [],
+    sync_status: { online: false, syncing: false, pending_count: 0, last_sync_ms: null, last_error: null, server_url: "" },
+  };
+  let activeView = "my_day";
+  let selectedTodoId = null;
+  let searchQuery = "";
+  let completedExpanded = false;
+  let quickOpts = { my_day: true, important: false, due_date: null };
+  let noteSaveTimer = null;
+  let titleSaveTimer = null;
+
+  function todayStr() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function tomorrowStr() {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function formatDatePretty(dateStr) {
+    if (!dateStr) return "";
+    const today = todayStr();
+    const tom = tomorrowStr();
+    if (dateStr === today) return "Сегодня";
+    if (dateStr === tom) return "Завтра";
+    const [y, m, d] = dateStr.split("-");
+    if (!y || !m || !d) return dateStr;
+    return `${Number(d)} ${MONTHS_GEN_RU[Number(m) - 1]}`;
+  }
+
+  function formatTime(ms) {
+    if (!ms) return "—";
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+  }
+
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("show"), 2400);
+  }
+
+  function checkSvg() {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17.5 19 7.5"></polyline></svg>`;
+  }
+
+  function starSvg() {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>`;
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme === "dark" ? "dark" : "light");
+  }
+
+  function applyAccentForView() {
+    let color = VIEW_ACCENTS[activeView] || "#2564cf";
+    if (activeView.startsWith("list:")) {
+      const id = activeView.slice(5);
+      const lst = state.lists.find((l) => l.id === id);
+      if (lst?.color) color = lst.color;
+    }
+    document.documentElement.style.setProperty("--accent", color);
+  }
+
+  function getFilteredTodos() {
+    const q = searchQuery.trim().toLowerCase();
+    return state.todos.filter((t) => {
+      if (q) {
+        const hay = `${t.text} ${t.note || ""} ${(t.steps || []).map((s) => s.text).join(" ")}`.toLowerCase();
+        return hay.includes(q);
+      }
+      if (activeView === "my_day") return !!t.my_day;
+      if (activeView === "important") return !!t.important;
+      if (activeView === "planned") return !!t.due_date;
+      if (activeView === "tasks") return true;
+      if (activeView.startsWith("list:")) return t.list_id === activeView.slice(5);
+      return true;
+    });
+  }
+
+  function renderSidebarCounts() {
+    const active = state.todos.filter((t) => !t.done);
+    $("count-my_day").textContent = active.filter((t) => t.my_day).length;
+    $("count-important").textContent = active.filter((t) => t.important).length;
+    $("count-planned").textContent = active.filter((t) => !!t.due_date).length;
+    $("count-tasks").textContent = active.length;
+
+    const customNav = $("customListsNav");
+    customNav.innerHTML = "";
+    const customLists = state.lists.filter((l) => l.id !== "tasks");
+    for (const lst of customLists) {
+      const btn = document.createElement("button");
+      const viewKey = `list:${lst.id}`;
+      btn.className = `nav-item ${activeView === viewKey ? "active" : ""}`;
+      const dot = document.createElement("span");
+      dot.className = "list-dot";
+      dot.style.background = lst.color || "#2564cf";
+      const title = document.createElement("span");
+      title.textContent = lst.title;
+      const cnt = document.createElement("span");
+      cnt.className = "nav-count";
+      cnt.textContent = active.filter((t) => t.list_id === lst.id).length;
+      btn.appendChild(dot);
+      btn.appendChild(title);
+      btn.appendChild(cnt);
+      btn.addEventListener("click", () => selectView(viewKey));
+      customNav.appendChild(btn);
+    }
+
+    document.querySelectorAll("#smartNav .nav-item").forEach((el) => {
+      el.classList.toggle("active", el.dataset.view === activeView);
+    });
+  }
+
+  function renderHeader() {
+    applyAccentForView();
+    const deleteListBtn = $("btnDeleteList");
+    deleteListBtn.style.display = "none";
+
+    if (searchQuery.trim()) {
+      $("viewTitle").textContent = "Поиск";
+      $("viewSubtitle").textContent = `Запрос: «${searchQuery.trim()}»`;
+      return;
+    }
+
+    if (activeView === "my_day") {
+      const now = new Date();
+      $("viewTitle").textContent = "Мой день";
+      $("viewSubtitle").textContent = `${WEEKDAYS_RU[now.getDay()]}, ${now.getDate()} ${MONTHS_GEN_RU[now.getMonth()]}`;
+    } else if (activeView === "important") {
+      $("viewTitle").textContent = "Важно";
+      $("viewSubtitle").textContent = "Отмеченные звёздочкой задачи";
+    } else if (activeView === "planned") {
+      $("viewTitle").textContent = "Запланировано";
+      $("viewSubtitle").textContent = "Задачи с датой срока";
+    } else if (activeView === "tasks") {
+      $("viewTitle").textContent = "Задачи";
+      $("viewSubtitle").textContent = "Все локальные задачи";
+    } else if (activeView.startsWith("list:")) {
+      const lst = state.lists.find((l) => l.id === activeView.slice(5));
+      $("viewTitle").textContent = lst ? lst.title : "Список";
+      $("viewSubtitle").textContent = lst?.pending_sync ? "Ожидает синхронизации" : "Пользовательский список";
+      if (lst && lst.id !== "tasks") {
+        deleteListBtn.style.display = "inline-flex";
+      }
+    }
+  }
+
+  function renderQuickChips() {
+    $("chipMyDay").classList.toggle("active", quickOpts.my_day);
+    $("chipImportant").classList.toggle("active", quickOpts.important);
+    $("chipDueToday").classList.toggle("active", quickOpts.due_date === todayStr());
+    $("chipDueTomorrow").classList.toggle("active", quickOpts.due_date === tomorrowStr());
+    const custom = quickOpts.due_date && quickOpts.due_date !== todayStr() && quickOpts.due_date !== tomorrowStr();
+    $("chipDueCustomWrap").classList.toggle("active", !!custom);
+    $("chipDueLabel").textContent = custom ? formatDatePretty(quickOpts.due_date) : "Срок";
+    $("btnQuickSubmit").disabled = !$("quickAddInput").value.trim();
+    if ($("btnAiParse")) $("btnAiParse").disabled = !$("quickAddInput").value.trim();
+  }
+
+  function createTaskCard(todo) {
+    const card = document.createElement("div");
+    card.className = `task-card ${todo.done ? "done" : ""} ${todo.id === selectedTodoId ? "selected" : ""}`;
+
+    const check = document.createElement("button");
+    check.type = "button";
+    check.className = `task-check ${todo.done ? "checked" : ""}`;
+    check.innerHTML = checkSvg();
+    check.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await updateTodo({ id: todo.id, done: !todo.done });
+    });
+
+    const main = document.createElement("div");
+    main.className = "task-main";
+
+    const title = document.createElement("div");
+    title.className = "task-title";
+    title.textContent = todo.text;
+    main.appendChild(title);
+
+    const meta = document.createElement("div");
+    meta.className = "task-meta";
+
+    if (activeView !== "my_day" && todo.my_day) {
+      const m = document.createElement("span");
+      m.className = "meta-item";
+      m.textContent = "Мой день";
+      meta.appendChild(m);
+    }
+
+    if (!activeView.startsWith("list:")) {
+      const lst = state.lists.find((l) => l.id === todo.list_id);
+      if (lst && lst.id !== "tasks") {
+        const m = document.createElement("span");
+        m.className = "meta-item";
+        m.textContent = lst.title;
+        meta.appendChild(m);
+      }
+    }
+
+    if (todo.steps && todo.steps.length) {
+      const m = document.createElement("span");
+      m.className = "meta-item";
+      const d = todo.steps.filter((s) => s.done).length;
+      m.textContent = `Шаги ${d}/${todo.steps.length}`;
+      meta.appendChild(m);
+    }
+
+    if (todo.due_date) {
+      const m = document.createElement("span");
+      const overdue = !todo.done && todo.due_date < todayStr();
+      m.className = `meta-item ${overdue ? "overdue" : ""}`;
+      m.textContent = formatDatePretty(todo.due_date);
+      meta.appendChild(m);
+    }
+
+    if (todo.note && todo.note.trim()) {
+      const m = document.createElement("span");
+      m.className = "meta-item";
+      m.textContent = "Заметка";
+      meta.appendChild(m);
+    }
+
+    if (todo.pending_sync) {
+      const p = document.createElement("span");
+      p.className = "meta-pending";
+      p.textContent = "Ждёт сеть";
+      meta.appendChild(p);
+    }
+
+    if (meta.childNodes.length > 0) main.appendChild(meta);
+
+    const star = document.createElement("button");
+    star.type = "button";
+    star.className = `star-btn ${todo.important ? "active" : ""}`;
+    star.innerHTML = starSvg();
+    star.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await updateTodo({ id: todo.id, important: !todo.important });
+    });
+
+    card.appendChild(check);
+    card.appendChild(main);
+    card.appendChild(star);
+    card.addEventListener("click", () => openDetail(todo.id));
+    return card;
+  }
+
+  function renderTasks() {
+    const items = getFilteredTodos();
+    const pending = items.filter((t) => !t.done);
+    const done = items.filter((t) => t.done);
+
+    pending.sort((a, b) => {
+      if (a.important !== b.important) return a.important ? -1 : 1;
+      if (activeView === "planned" && a.due_date && b.due_date) {
+        return a.due_date.localeCompare(b.due_date);
+      }
+      return b.updated_at - a.updated_at;
+    });
+
+    const activeBox = $("activeTasksList");
+    activeBox.innerHTML = "";
+    pending.forEach((t) => activeBox.appendChild(createTaskCard(t)));
+
+    const doneSection = $("completedSection");
+    const doneBox = $("completedTasksList");
+    doneBox.innerHTML = "";
+    if (done.length) {
+      doneSection.style.display = "block";
+      $("completedCount").textContent = done.length;
+      $("btnToggleCompleted").classList.toggle("collapsed", !completedExpanded);
+      doneBox.style.display = completedExpanded ? "flex" : "none";
+      done.forEach((t) => doneBox.appendChild(createTaskCard(t)));
+    } else {
+      doneSection.style.display = "none";
+    }
+
+    const empty = $("emptyState");
+    if (!pending.length && !done.length) {
+      empty.style.display = "block";
+      $("emptyTitle").textContent = searchQuery.trim() ? "Ничего не найдено" : "Здесь пока чисто";
+    } else {
+      empty.style.display = "none";
+    }
+  }
+
+  function renderDetail() {
+    const shell = $("appShell");
+    const todo = state.todos.find((t) => t.id === selectedTodoId);
+    if (!todo) {
+      selectedTodoId = null;
+      shell.classList.remove("detail-open");
+      return;
+    }
+
+    shell.classList.add("detail-open");
+    const badge = $("detailSyncBadge");
+    if (todo.pending_sync) {
+      badge.textContent = "Ожидает синхронизации";
+      badge.className = "detail-sync-badge pending";
+    } else {
+      badge.textContent = "Синхронизировано";
+      badge.className = "detail-sync-badge";
+    }
+
+    const check = $("detailCheck");
+    check.className = `task-check ${todo.done ? "checked" : ""}`;
+    check.innerHTML = checkSvg();
+
+    if (document.activeElement !== $("detailTitle")) {
+      $("detailTitle").value = todo.text;
+    }
+    $("detailStar").className = `star-btn ${todo.important ? "active" : ""}`;
+
+    const myDayBtn = $("btnDetailMyDay");
+    myDayBtn.classList.toggle("active", !!todo.my_day);
+    $("detailMyDayLabel").textContent = todo.my_day ? "В «Моём дне»" : "Добавить в «Мой день»";
+
+    $("detailDueDate").value = todo.due_date || "";
+
+    const sel = $("detailListSelect");
+    sel.innerHTML = "";
+    for (const lst of state.lists) {
+      const opt = document.createElement("option");
+      opt.value = lst.id;
+      opt.textContent = lst.title;
+      sel.appendChild(opt);
+    }
+    sel.value = todo.list_id || "tasks";
+
+    if (document.activeElement !== $("detailNote")) {
+      $("detailNote").value = todo.note || "";
+    }
+
+    const stepsBox = $("stepsList");
+    stepsBox.innerHTML = "";
+    (todo.steps || []).forEach((step) => {
+      const row = document.createElement("div");
+      row.className = "step-row";
+      const sCheck = document.createElement("button");
+      sCheck.type = "button";
+      sCheck.className = `task-check ${step.done ? "checked" : ""}`;
+      sCheck.innerHTML = checkSvg();
+      sCheck.addEventListener("click", async () => {
+        const nextSteps = todo.steps.map((s) => (s.id === step.id ? { ...s, done: !s.done } : s));
+        await updateTodo({ id: todo.id, steps: nextSteps });
+      });
+
+      const sText = document.createElement("span");
+      sText.className = `step-text ${step.done ? "done" : ""}`;
+      sText.textContent = step.text;
+
+      const sDel = document.createElement("button");
+      sDel.type = "button";
+      sDel.className = "step-del";
+      sDel.textContent = "✕";
+      sDel.addEventListener("click", async () => {
+        const nextSteps = todo.steps.filter((s) => s.id !== step.id);
+        await updateTodo({ id: todo.id, steps: nextSteps });
+      });
+
+      row.appendChild(sCheck);
+      row.appendChild(sText);
+      row.appendChild(sDel);
+      stepsBox.appendChild(row);
+    });
+
+    $("detailCreatedAt").textContent = `Создано: ${todo.created_at || "—"}`;
+  }
+
+  function renderSyncStatus() {
+    const st = state.sync_status || {};
+    const dot = $("syncDot");
+    const dotM = $("syncDotMobile");
+    const icon = $("syncIcon");
+    const cls = st.syncing ? "syncing" : st.online ? "online" : "offline";
+    dot.className = `sync-dot ${cls}`;
+    dotM.className = `sync-dot ${cls}`;
+    icon.classList.toggle("spinning", !!st.syncing);
+
+    const pending = st.pending_count || 0;
+    if (st.syncing) {
+      $("syncTitle").textContent = "Синхронизация…";
+      $("syncSub").textContent = st.server_url || "";
+      $("syncPillText").textContent = "Синхр…";
+    } else if (st.online) {
+      $("syncTitle").textContent = pending ? `В сети • ${pending} в очереди` : "В сети • синхронизировано";
+      $("syncSub").textContent = `Обновлено в ${formatTime(st.last_sync_ms)}`;
+      $("syncPillText").textContent = pending ? `Очередь: ${pending}` : "В сети";
+    } else {
+      $("syncTitle").textContent = pending ? `Офлайн • ${pending} к синхр.` : "Офлайн";
+      $("syncSub").textContent = st.last_error || "Сохранено локально";
+      $("syncPillText").textContent = pending ? `Ждёт: ${pending}` : "Офлайн";
+    }
+
+    $("deviceSubtitle").textContent = state.settings?.device_name || "Локальные заметки";
+  }
+
+  function renderAll() {
+    applyTheme(state.settings?.theme);
+    renderSidebarCounts();
+    renderHeader();
+    renderQuickChips();
+    renderTasks();
+    renderDetail();
+    renderSyncStatus();
+  }
+
+  function selectView(view) {
+    activeView = view;
+    searchQuery = "";
+    $("searchInput").value = "";
+    $("appShell").classList.remove("sidebar-open");
+    quickOpts.my_day = view === "my_day";
+    quickOpts.important = view === "important";
+    quickOpts.due_date = view === "planned" ? todayStr() : null;
+    renderAll();
+  }
+
+  function openDetail(todoId) {
+    selectedTodoId = todoId;
+    renderTasks();
+    renderDetail();
+  }
+
+  function closeDetail() {
+    selectedTodoId = null;
+    renderTasks();
+    renderDetail();
+  }
+
+  async function refreshFromBackend() {
+    if (!invoke) return;
+    state = await invoke("get_state");
+    renderAll();
+  }
+
+  async function updateTodo(input) {
+    if (!invoke) return;
+    try {
+      const updated = await invoke("update_todo", { input });
+      const idx = state.todos.findIndex((t) => t.id === updated.id);
+      if (idx >= 0) state.todos[idx] = updated;
+      state.sync_status.pending_count = state.todos.filter((t) => t.pending_sync).length;
+      renderAll();
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function createTodoFromQuickBar(e) {
+    e.preventDefault();
+    const inputEl = $("quickAddInput");
+    const text = inputEl.value.trim();
+    if (!text || !invoke) return;
+
+    const listId = activeView.startsWith("list:") ? activeView.slice(5) : "tasks";
+    try {
+      const item = await invoke("create_todo", {
+        input: {
+          text,
+          list_id: listId,
+          important: quickOpts.important,
+          my_day: quickOpts.my_day || activeView === "my_day",
+          due_date: quickOpts.due_date,
+        },
+      });
+      state.todos.unshift(item);
+      state.sync_status.pending_count = (state.sync_status.pending_count || 0) + 1;
+      inputEl.value = "";
+      renderAll();
+      if (!state.sync_status.online) {
+        showToast("Сохранено локально — синхронизируется при появлении сети");
+      }
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  function openSettings() {
+    $("setServerUrl").value = state.settings.server_url || "";
+    $("setPollInterval").value = state.settings.poll_interval_sec || 5;
+    $("setDeviceName").value = state.settings.device_name || "";
+    $("setTheme").value = state.settings.theme || "light";
+    $("testConnResult").textContent = "Телефон и ПК должны быть в одной Wi-Fi сети с сервером.";
+    $("settingsModal").classList.add("open");
+  }
+
+  function closeSettings() {
+    $("settingsModal").classList.remove("open");
+  }
+
+  function bindEvents() {
+    // Навигация умных списков
+    document.querySelectorAll("#smartNav .nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => selectView(btn.dataset.view));
+    });
+
+    // Мобильное меню
+    $("btnMenu").addEventListener("click", () => $("appShell").classList.toggle("sidebar-open"));
+    $("backdrop").addEventListener("click", () => $("appShell").classList.remove("sidebar-open"));
+
+    // Поиск
+    $("searchInput").addEventListener("input", (e) => {
+      searchQuery = e.target.value;
+      renderHeader();
+      renderTasks();
+    });
+
+    // Создание списка
+    $("newListForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const title = $("newListInput").value.trim();
+      if (!title || !invoke) return;
+      const color = LIST_COLORS[state.lists.length % LIST_COLORS.length];
+      try {
+        const lst = await invoke("create_list", { title, color });
+        state.lists.push(lst);
+        $("newListInput").value = "";
+        selectView(`list:${lst.id}`);
+      } catch (err) {
+        showToast(String(err));
+      }
+    });
+
+    // Удаление списка
+    $("btnDeleteList").addEventListener("click", async () => {
+      if (!activeView.startsWith("list:") || !invoke) return;
+      const id = activeView.slice(5);
+      try {
+        await invoke("delete_list", { id });
+        await refreshFromBackend();
+        selectView("tasks");
+        showToast("Список удалён");
+      } catch (err) {
+        showToast(String(err));
+      }
+    });
+
+    // Быстрое создание задачи
+    $("quickAddForm").addEventListener("submit", createTodoFromQuickBar);
+    $("quickAddInput").addEventListener("input", renderQuickChips);
+    $("chipMyDay").addEventListener("click", () => {
+      quickOpts.my_day = !quickOpts.my_day;
+      renderQuickChips();
+    });
+    $("chipImportant").addEventListener("click", () => {
+      quickOpts.important = !quickOpts.important;
+      renderQuickChips();
+    });
+    $("chipDueToday").addEventListener("click", () => {
+      quickOpts.due_date = quickOpts.due_date === todayStr() ? null : todayStr();
+      renderQuickChips();
+    });
+    $("chipDueTomorrow").addEventListener("click", () => {
+      quickOpts.due_date = quickOpts.due_date === tomorrowStr() ? null : tomorrowStr();
+      renderQuickChips();
+    });
+    $("quickDueDate").addEventListener("change", (e) => {
+      quickOpts.due_date = e.target.value || null;
+      renderQuickChips();
+    });
+
+    // Завершённые
+    $("btnToggleCompleted").addEventListener("click", () => {
+      completedExpanded = !completedExpanded;
+      renderTasks();
+    });
+
+    // Детали задачи
+    $("btnCloseDetail").addEventListener("click", closeDetail);
+    $("detailCheck").addEventListener("click", async () => {
+      const todo = state.todos.find((t) => t.id === selectedTodoId);
+      if (todo) await updateTodo({ id: todo.id, done: !todo.done });
+    });
+    $("detailStar").addEventListener("click", async () => {
+      const todo = state.todos.find((t) => t.id === selectedTodoId);
+      if (todo) await updateTodo({ id: todo.id, important: !todo.important });
+    });
+    $("btnDetailMyDay").addEventListener("click", async () => {
+      const todo = state.todos.find((t) => t.id === selectedTodoId);
+      if (todo) await updateTodo({ id: todo.id, my_day: !todo.my_day });
+    });
+    $("btnDueToday").addEventListener("click", async () => {
+      if (selectedTodoId) await updateTodo({ id: selectedTodoId, due_date: todayStr() });
+    });
+    $("btnDueTomorrow").addEventListener("click", async () => {
+      if (selectedTodoId) await updateTodo({ id: selectedTodoId, due_date: tomorrowStr() });
+    });
+    $("detailDueDate").addEventListener("change", async (e) => {
+      if (!selectedTodoId) return;
+      if (e.target.value) await updateTodo({ id: selectedTodoId, due_date: e.target.value });
+      else await updateTodo({ id: selectedTodoId, clear_due_date: true });
+    });
+    $("btnDueClear").addEventListener("click", async () => {
+      if (selectedTodoId) await updateTodo({ id: selectedTodoId, clear_due_date: true });
+    });
+    $("detailListSelect").addEventListener("change", async (e) => {
+      if (selectedTodoId) await updateTodo({ id: selectedTodoId, list_id: e.target.value });
+    });
+
+    $("detailTitle").addEventListener("input", () => {
+      clearTimeout(titleSaveTimer);
+      const id = selectedTodoId;
+      const val = $("detailTitle").value;
+      titleSaveTimer = setTimeout(() => {
+        if (id && val.trim()) updateTodo({ id, text: val.trim() });
+      }, 350);
+    });
+    $("detailNote").addEventListener("input", () => {
+      clearTimeout(noteSaveTimer);
+      const id = selectedTodoId;
+      const val = $("detailNote").value;
+      noteSaveTimer = setTimeout(() => {
+        if (id) updateTodo({ id, note: val });
+      }, 350);
+    });
+
+    $("stepAddForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const todo = state.todos.find((t) => t.id === selectedTodoId);
+      const text = $("stepAddInput").value.trim();
+      if (!todo || !text) return;
+      const nextSteps = [
+        ...(todo.steps || []),
+        { id: `step-${Date.now().toString(36)}`, text, done: false },
+      ];
+      $("stepAddInput").value = "";
+      await updateTodo({ id: todo.id, steps: nextSteps });
+    });
+
+    $("btnDeleteTodo").addEventListener("click", async () => {
+      if (!selectedTodoId || !invoke) return;
+      try {
+        await invoke("delete_todo", { id: selectedTodoId });
+        state.todos = state.todos.filter((t) => t.id !== selectedTodoId);
+        closeDetail();
+        showToast("Задача удалена");
+      } catch (err) {
+        showToast(String(err));
+      }
+    });
+
+    // Синхронизация вручную
+    const doSyncNow = async () => {
+      if (!invoke) return;
+      try {
+        const st = await invoke("sync_now");
+        state.sync_status = st;
+        renderSyncStatus();
+        showToast(st.online ? "Синхронизация завершена" : "Сервер недоступен — данные сохранены локально");
+      } catch (err) {
+        showToast(String(err));
+      }
+    };
+    $("btnSyncSidebar").addEventListener("click", doSyncNow);
+    $("btnSyncMobile").addEventListener("click", doSyncNow);
+
+    // Настройки
+    $("btnSettings").addEventListener("click", openSettings);
+    $("btnCloseSettings").addEventListener("click", closeSettings);
+    $("btnCancelSettings").addEventListener("click", closeSettings);
+    $("settingsModal").addEventListener("click", (e) => {
+      if (e.target === $("settingsModal")) closeSettings();
+    });
+
+    $("btnTestConn").addEventListener("click", async () => {
+      if (!invoke) return;
+      $("testConnResult").textContent = "Проверка…";
+      try {
+        const res = await invoke("test_connection", { serverUrl: $("setServerUrl").value });
+        $("testConnResult").textContent = res.ok
+          ? `Доступен (${res.latency_ms} мс)`
+          : res.message;
+      } catch (err) {
+        $("testConnResult").textContent = String(err);
+      }
+    });
+
+    $("settingsForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!invoke) return;
+      try {
+        const saved = await invoke("update_settings", {
+          settings: {
+            server_url: $("setServerUrl").value.trim(),
+            poll_interval_sec: Number($("setPollInterval").value) || 5,
+            device_name: $("setDeviceName").value.trim() || "TRMNL-Client",
+            theme: $("setTheme").value,
+          },
+        });
+        state.settings = saved;
+        applyTheme(saved.theme);
+        closeSettings();
+        showToast("Настройки сохранены");
+        renderSyncStatus();
+      } catch (err) {
+        showToast(String(err));
+      }
+    });
+
+    // AI разбор строки в несколько задач
+    $("btnAiParse").addEventListener("click", async () => {
+      const text = $("quickAddInput").value.trim();
+      if (!text || !invoke) return;
+      const btn = $("btnAiParse");
+      btn.disabled = true;
+      btn.textContent = "Разбор…";
+      try {
+        const res = await invoke("ai_parse_tasks", { text });
+        const created = res.created || [];
+        if (created.length) {
+          $("quickAddInput").value = "";
+          await refreshFromBackend();
+          showToast(`Добавлено задач: ${created.length}${res.used_llm ? " (AI)" : " (локально)"}`);
+        } else {
+          showToast("Не удалось выделить задачи");
+        }
+      } catch (err) {
+        showToast(String(err));
+      } finally {
+        btn.textContent = "AI разбор";
+        renderQuickChips();
+      }
+    });
+
+    // Разбить задачу на шаги
+    $("btnAiBreakdown").addEventListener("click", async () => {
+      const todo = state.todos.find((t) => t.id === selectedTodoId);
+      if (!todo || !invoke) return;
+      const btn = $("btnAiBreakdown");
+      btn.disabled = true;
+      btn.textContent = "Думаю…";
+      try {
+        const res = await invoke("ai_breakdown_steps", { text: todo.text, note: todo.note || "" });
+        const newSteps = (res.steps || []).map((txt, i) => ({
+          id: `step-${Date.now().toString(36)}-${i}`,
+          text: txt,
+          done: false,
+        }));
+        if (newSteps.length) {
+          await updateTodo({ id: todo.id, steps: [...(todo.steps || []), ...newSteps] });
+          showToast(`Добавлено шагов: ${newSteps.length}`);
+        }
+      } catch (err) {
+        showToast(String(err));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Разбить на шаги";
+      }
+    });
+
+    // Командная палитра агента (Ctrl+K)
+    const openAgent = () => {
+      $("agentModal").classList.add("open");
+      $("agentInput").focus();
+    };
+    const closeAgent = () => {
+      $("agentModal").classList.remove("open");
+    };
+    $("btnOpenAgent").addEventListener("click", openAgent);
+    $("btnCloseAgent").addEventListener("click", closeAgent);
+    $("agentModal").addEventListener("click", (e) => {
+      if (e.target === $("agentModal")) closeAgent();
+    });
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openAgent();
+      } else if (e.key === "Escape") {
+        closeAgent();
+        closeSettings();
+      }
+    });
+
+    $("agentForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const prompt = $("agentInput").value.trim();
+      if (!prompt || !invoke) return;
+      const btn = $("btnAgentRun");
+      const box = $("agentReplyBox");
+      btn.disabled = true;
+      box.style.display = "block";
+      box.textContent = "Выполняю команду…";
+      try {
+        const res = await invoke("ai_command", { prompt });
+        const acts = (res.actions || []).map((a) => a.tool).join(", ");
+        box.innerHTML = "";
+        const txt = document.createElement("div");
+        txt.textContent = res.reply || "Готово.";
+        box.appendChild(txt);
+        if (acts) {
+          const actLine = document.createElement("div");
+          actLine.className = "agent-actions";
+          actLine.textContent = `Вызвано: ${acts}`;
+          box.appendChild(actLine);
+        }
+        $("agentInput").value = "";
+        await refreshFromBackend();
+      } catch (err) {
+        box.textContent = String(err);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  async function init() {
+    bindEvents();
+    if (!invoke) {
+      showToast("Tauri API недоступен");
+      return;
+    }
+    await refreshFromBackend();
+
+    if (listen) {
+      await listen("sync-status", (ev) => {
+        state.sync_status = ev.payload;
+        renderSyncStatus();
+      });
+      await listen("data-updated", (ev) => {
+        if (ev.payload) {
+          state = ev.payload;
+          renderAll();
+        }
+      });
+    }
+  }
+
+  init();
+})();

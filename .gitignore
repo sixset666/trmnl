@@ -1,0 +1,25 @@
+# Локальное состояние и секреты (2FA ключи, API-ключи LLM, задачи)
+data/
+
+# Локальный конфиг прошивки (Wi-Fi пароль и LAN IP)
+firmware/include/config.h
+firmware/.pio/
+
+# Ключ подписи Android APK и готовые сборки (выкладываются в Releases)
+app/trmnl-local.jks
+app/*.apk
+dist/
+
+# Зависимости и результаты сборок
+app/node_modules/
+app/src-tauri/target/
+app/src-tauri/gen/
+
+# Python / служебные файлы
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.tmp
+.DS_Store
+Thumbs.db

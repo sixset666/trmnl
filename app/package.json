@@ -1,0 +1,17 @@
+{
+  "name": "trmnl-tasks",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build:win": "tauri build --no-bundle",
+    "build:android": "tauri android build --apk --target aarch64"
+  },
+  "dependencies": {
+    "jsqr": "^1.4.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}

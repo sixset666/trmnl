@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>TRMNL Tasks</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <!-- Backdrop для мобильного меню -->
+    <div class="backdrop" id="backdrop"></div>
+
+    <!-- Левый сайдбар (навигация в стиле Microsoft To Do) -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-head">
+        <div class="app-identity">
+          <div class="logo-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="5 12.5 10 17.5 19 7.5"></polyline>
+            </svg>
+          </div>
+          <div>
+            <div class="app-title">TRMNL Tasks</div>
+            <div class="app-sub" id="deviceSubtitle">Локальные заметки</div>
+          </div>
+        </div>
+        <button class="icon-btn" id="btnSettings" title="Настройки сервера и темы" aria-label="Настройки">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+        </svg>
+        <input id="searchInput" type="search" placeholder="Поиск задач…" autocomplete="off" />
+      </div>
+
+      <nav class="nav-group" id="smartNav">
+        <button class="nav-item active" data-view="my_day" data-accent="#2564cf">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+          <span>Мой день</span>
+          <span class="nav-count" id="count-my_day">0</span>
+        </button>
+        <button class="nav-item" data-view="important" data-accent="#c4314b">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+          </svg>
+          <span>Важно</span>
+          <span class="nav-count" id="count-important">0</span>
+        </button>
+        <button class="nav-item" data-view="planned" data-accent="#1f7a54">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+            <line x1="16" y1="2" x2="16" y2="6"></line>
+            <line x1="8" y1="2" x2="8" y2="6"></line>
+            <line x1="3" y1="10" x2="21" y2="10"></line>
+          </svg>
+          <span>Запланировано</span>
+          <span class="nav-count" id="count-planned">0</span>
+        </button>
+        <button class="nav-item" data-view="tasks" data-accent="#3b5998">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"></path>
+          </svg>
+          <span>Задачи</span>
+          <span class="nav-count" id="count-tasks">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-sep"></div>
+
+      <div class="lists-header">Списки</div>
+      <nav class="nav-group nav-lists" id="customListsNav"></nav>
+
+      <form class="new-list-form" id="newListForm">
+        <button class="new-list-btn" type="submit" title="Создать список" aria-label="Создать список">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+        </button>
+        <input id="newListInput" type="text" placeholder="Создать список" maxlength="40" autocomplete="off" />
+      </form>
+
+      <div class="sidebar-footer">
+        <button class="sync-bar" id="btnSyncSidebar" title="Нажмите для синхронизации сейчас">
+          <span class="sync-dot offline" id="syncDot"></span>
+          <div class="sync-text">
+            <div class="sync-title" id="syncTitle">Проверка сети…</div>
+            <div class="sync-sub" id="syncSub">—</div>
+          </div>
+          <svg class="sync-icon" id="syncIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Центральная область: список задач -->
+    <main class="main-pane" id="mainPane">
+      <header class="view-header">
+        <button class="icon-btn mobile-only" id="btnMenu" aria-label="Меню">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+        <div class="view-title-block">
+          <h1 id="viewTitle">Мой день</h1>
+          <p id="viewSubtitle"></p>
+        </div>
+        <div class="header-actions">
+          <button class="agent-btn" id="btnOpenAgent" title="Команда агенту MCP (Ctrl+K)" aria-label="Агент">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 17 10 11 4 5"></polyline>
+              <line x1="12" y1="19" x2="20" y2="19"></line>
+            </svg>
+            <span>Агент</span>
+          </button>
+          <button class="sync-pill mobile-only" id="btnSyncMobile" title="Синхронизировать">
+            <span class="sync-dot offline" id="syncDotMobile"></span>
+            <span id="syncPillText">Офлайн</span>
+          </button>
+          <button class="icon-btn" id="btnDeleteList" style="display:none;" title="Удалить этот список" aria-label="Удалить список">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+              <path d="M10 11v6M14 11v6"></path>
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Строка быстрого создания задачи (как в Microsoft To Do) -->
+      <form class="quick-add" id="quickAddForm">
+        <div class="quick-add-row">
+          <span class="quick-add-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+          </span>
+          <input id="quickAddInput" type="text" placeholder="Добавить задачу" autocomplete="off" />
+          <button type="button" class="btn-ai-inline" id="btnAiParse" title="Разобрать фразу в несколько задач с датами и приоритетами">AI разбор</button>
+          <button type="submit" class="btn-add-submit" id="btnQuickSubmit">Добавить</button>
+        </div>
+        <div class="quick-add-chips">
+          <button type="button" class="chip" id="chipMyDay">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M2 12h2M20 12h2"></path></svg>
+            <span>Мой день</span>
+          </button>
+          <button type="button" class="chip" id="chipImportant">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 15 8.5 22 9.3 17 14 18.2 21 12 17.6 5.8 21 7 14 2 9.3 9 8.5 12 2"></polygon></svg>
+            <span>Важно</span>
+          </button>
+          <button type="button" class="chip" id="chipDueToday">Сегодня</button>
+          <button type="button" class="chip" id="chipDueTomorrow">Завтра</button>
+          <label class="chip chip-date" id="chipDueCustomWrap">
+            <span id="chipDueLabel">Срок</span>
+            <input id="quickDueDate" type="date" />
+          </label>
+        </div>
+      </form>
+
+      <!-- Список задач -->
+      <div class="tasks-scroll" id="tasksScroll">
+        <div class="task-list" id="activeTasksList"></div>
+
+        <div class="empty-state" id="emptyState" style="display:none;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="4" width="16" height="16" rx="3"></rect>
+            <polyline points="8.5 12.5 11 15 16 9.5"></polyline>
+          </svg>
+          <div class="empty-title" id="emptyTitle">Здесь пока чисто</div>
+          <div class="empty-sub">Добавьте задачу выше — даже без сети она сохранится и улетит на E-Ink при появлении сервера.</div>
+        </div>
+
+        <div class="completed-section" id="completedSection" style="display:none;">
+          <button type="button" class="completed-toggle" id="btnToggleCompleted">
+            <svg id="completedChevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+            <span>Завершённые</span>
+            <span class="completed-count" id="completedCount">0</span>
+          </button>
+          <div class="task-list" id="completedTasksList"></div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Правая панель: детали задачи -->
+    <aside class="detail-pane" id="detailPane" aria-hidden="true">
+      <div class="detail-head">
+        <button class="icon-btn" id="btnCloseDetail" title="Закрыть панель" aria-label="Назад">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+        <span class="detail-sync-badge" id="detailSyncBadge">Синхронизировано</span>
+        <button class="icon-btn danger" id="btnDeleteTodo" title="Удалить задачу" aria-label="Удалить задачу">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+            <path d="M10 11v6M14 11v6"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="detail-body">
+        <div class="detail-card">
+          <div class="detail-title-row">
+            <button class="task-check" id="detailCheck" type="button" aria-label="Выполнить"></button>
+            <textarea id="detailTitle" rows="2" placeholder="Название задачи"></textarea>
+            <button class="star-btn" id="detailStar" type="button" aria-label="Важно">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+              </svg>
+            </button>
+          </div>
+
+          <div class="steps-head-row">
+            <span class="steps-caption">Шаги</span>
+            <button type="button" class="btn-ai-steps" id="btnAiBreakdown" title="Предложить шаги через AI-шлюз">Разбить на шаги</button>
+          </div>
+          <div class="steps-list" id="stepsList"></div>
+          <form class="step-add-form" id="stepAddForm">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            <input id="stepAddInput" type="text" placeholder="Добавить шаг" autocomplete="off" />
+          </form>
+        </div>
+
+        <div class="detail-card detail-actions">
+          <button type="button" class="detail-row-btn" id="btnDetailMyDay">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M2 12h2M20 12h2"></path></svg>
+            <span id="detailMyDayLabel">Добавить в «Мой день»</span>
+          </button>
+
+          <div class="detail-row-due">
+            <div class="detail-row-btn static">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+              <span>Срок</span>
+            </div>
+            <div class="due-controls">
+              <button type="button" class="mini-btn" id="btnDueToday">Сегодня</button>
+              <button type="button" class="mini-btn" id="btnDueTomorrow">Завтра</button>
+              <input id="detailDueDate" type="date" />
+              <button type="button" class="mini-btn" id="btnDueClear" title="Убрать срок">✕</button>
+            </div>
+          </div>
+
+          <div class="detail-row-select">
+            <span class="detail-row-label">Список</span>
+            <select id="detailListSelect"></select>
+          </div>
+        </div>
+
+        <div class="detail-card">
+          <label class="detail-note-label" for="detailNote">Заметка</label>
+          <textarea id="detailNote" rows="5" placeholder="Подробности, ссылки, мысли…"></textarea>
+        </div>
+      </div>
+
+      <div class="detail-footer" id="detailCreatedAt"></div>
+    </aside>
+  </div>
+
+  <!-- Модальное окно настроек -->
+  <div class="modal-backdrop" id="settingsModal" aria-hidden="true">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2>Настройки синхронизации</h2>
+        <button class="icon-btn" id="btnCloseSettings" aria-label="Закрыть">✕</button>
+      </div>
+      <form id="settingsForm" class="modal-body">
+        <div class="field">
+          <label for="setServerUrl">Адрес локального сервера TRMNL</label>
+          <div class="field-row">
+            <input id="setServerUrl" type="text" placeholder="http://192.168.100.64:8090" required />
+            <button type="button" class="btn-secondary" id="btnTestConn">Проверить</button>
+          </div>
+          <div class="field-hint" id="testConnResult">Телефон и ПК должны быть в одной Wi-Fi сети с сервером.</div>
+        </div>
+
+        <div class="field">
+          <label for="setPollInterval">Интервал опроса сервера (сек)</label>
+          <input id="setPollInterval" type="number" min="2" max="120" value="5" />
+          <div class="field-hint">При создании или изменении заметки отправка происходит сразу, а при отсутствии сети — каждые N секунд.</div>
+        </div>
+
+        <div class="field">
+          <label for="setDeviceName">Имя устройства</label>
+          <input id="setDeviceName" type="text" maxlength="32" />
+        </div>
+
+        <div class="field">
+          <label for="setTheme">Тема оформления</label>
+          <select id="setTheme">
+            <option value="light">Светлая (чистая бумага)</option>
+            <option value="dark">Тёмная (графит)</option>
+          </select>
+        </div>
+
+        <div class="modal-foot">
+          <button type="button" class="btn-secondary" id="btnCancelSettings">Отмена</button>
+          <button type="submit" class="btn-primary">Сохранить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Командная палитра агента (Ctrl+K) -->
+  <div class="modal-backdrop" id="agentModal" aria-hidden="true">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2>Команда агенту (MCP / AI)</h2>
+        <button class="icon-btn" id="btnCloseAgent" aria-label="Закрыть">✕</button>
+      </div>
+      <form id="agentForm" class="modal-body">
+        <div class="field">
+          <label for="agentInput">Что сделать?</label>
+          <div class="field-row">
+            <input id="agentInput" type="text" placeholder="напр. покажи погоду, добавь задачу купить кабель завтра" autocomplete="off" />
+            <button type="submit" class="btn-primary" id="btnAgentRun">Выполнить</button>
+          </div>
+          <div class="field-hint">Примеры: «покажи погоду», «2fa на экран», «выведи на экран Сборка готова», «добавь задачу прошить esp32 завтра важно».</div>
+        </div>
+        <div id="agentReplyBox" class="agent-reply" style="display:none;"></div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

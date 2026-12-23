@@ -1,0 +1,59 @@
+#pragma once
+
+// ============================================================
+// Настройки Wi-Fi и локального сервера TRMNL
+// Скопируйте этот файл в config.h и заполните своими данными.
+// ============================================================
+#define WIFI_SSID       "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD   "YOUR_WIFI_PASSWORD"
+
+// IP вашего ПК в домашней сети (выводится при запуске run.py)
+#define SERVER_URL      "http://192.168.1.100:8090"
+
+// Версия прошивки (отображается в веб-панели)
+#define FW_VERSION      "1.0.0"
+
+// Локальный HTTP-сервер на ESP32 для мгновенного push-обновления
+#define DEVICE_HTTP_PORT        80
+
+// Интервал опроса сервера (мс), если не прилетел мгновенный push
+#define POLL_INTERVAL_MS        2000
+
+// Сколько частичных обновлений делать подряд перед полной очисткой экрана
+#define MAX_PARTIAL_BEFORE_FULL 8
+
+// Таймауты HTTP (мс)
+#define HTTP_TIMEOUT_MS         8000
+
+// ============================================================
+// Распиновка Waveshare e-Paper ESP32 Driver Board (встроенная)
+// ============================================================
+#define EPD_SCK   13
+#define EPD_MISO  12
+#define EPD_MOSI  14
+#define EPD_CS    15
+#define EPD_DC    27
+#define EPD_RST   26
+#define EPD_BUSY  25
+
+// Если используется обычный ESP32 DevKit + Waveshare HAT (VSPI),
+// замените пины выше на:
+// #define EPD_SCK   18
+// #define EPD_MISO  19
+// #define EPD_MOSI  23
+// #define EPD_CS    5
+// #define EPD_DC    17
+// #define EPD_RST   16
+// #define EPD_BUSY  4
+
+// ============================================================
+// Выбор драйвера 7.5" E-Ink (оставьте раскомментированным один)
+// ============================================================
+#define PANEL_WAVESHARE_750_V2   1  // GxEPD2_750_T7 (800x480, самый частый)
+// #define PANEL_GDEY075T7       1  // GxEPD2_750_GDEY075T7 (новая ревизия 800x480)
+// #define PANEL_WAVESHARE_750_V1 1 // GxEPD2_750 (старый 640x384 — НЕ подходит под 800x480)
+
+// Размеры буфера (800 * 480 / 8 = 48 000 байт)
+#define SCREEN_WIDTH   800
+#define SCREEN_HEIGHT  480
+#define FRAME_BYTES    48000

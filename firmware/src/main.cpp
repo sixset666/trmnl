@@ -3,12 +3,16 @@
  *
  * Архитектура:
  * - Постоянное питание от USB (быстрый отклик ~1-2 сек на хоткеи с ПК).
+ * - Автопоиск сервера TRMNL в локальной сети по UDP broadcast (порт 41890)
+ *   с сохранением найденного адреса в NVS (Preferences).
+ * - Прошивка по воздуху (ArduinoOTA) — обновление по Wi-Fi без разборки корпуса.
  * - Двусторонний HTTP-обмен:
  *     ESP32 -> Server: POST /api/device/heartbeat (телеметрия, last_hash)
  *     ESP32 -> Server: GET  /api/device/frame.bin (сырой 1-bit кадр 48 000 байт)
  *     ESP32 -> Server: POST /api/device/event     (события кнопок/ошибок/старта)
- *     Server -> ESP32: POST http://<ESP32_IP>/refresh (мгновенный триггер обновления)
- *     Server -> ESP32: GET  http://<ESP32_IP>/status  (телеметрия)
+ *     Server -> ESP32: POST http://<ESP32_IP>/refresh  (мгновенный триггер обновления)
+ *     Server -> ESP32: POST http://<ESP32_IP>/discover (перепоиск сервера по UDP)
+ *     Server -> ESP32: GET  http://<ESP32_IP>/status   (телеметрия)
  *
  * Формат байтов frame.bin:
  *   Сервер уже инвертирует биты (1 = чёрный, 0 = белый) специально под
@@ -18,12 +22,18 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
+#include <Preferences.h>
 #include <ArduinoJson.h>
 #include <GxEPD2_BW.h>
 
 #include "config.h"
+
+#if OTA_ENABLED
+  #include <ArduinoOTA.h>
+#endif
 
 // Выбор драйвера 7.5" дисплея
 #if defined(PANEL_GDEY075T7)
@@ -41,14 +51,19 @@
 static uint8_t frameBuffer[FRAME_BYTES];
 
 WebServer localServer(DEVICE_HTTP_PORT);
+Preferences prefs;
 
+static String activeServerUrl = SERVER_URL;
 static String currentHash = "";
 static String currentMode = "";
 static String pendingRefreshMode = "full";
 static bool refreshRequested = false;
+static bool otaInProgress = false;
 static uint32_t lastPollMs = 0;
+static uint32_t lastDiscoveryMs = 0;
 static uint32_t pollIntervalMs = POLL_INTERVAL_MS;
 static uint16_t partialCount = 0;
+static uint16_t failedHeartbeats = 0;
 
 // -------------------- Вспомогательные функции --------------------
 
@@ -74,7 +89,7 @@ void showStatusScreen(const String &title, const String &line1, const String &li
 
     display.setTextSize(1);
     display.setCursor(40, 440);
-    display.print("TRMNL 7.5 E-Ink FW " FW_VERSION " | Server: " SERVER_URL);
+    display.print("TRMNL 7.5 E-Ink FW " FW_VERSION " | Server: " + activeServerUrl);
   } while (display.nextPage());
 }
 
@@ -95,11 +110,145 @@ void drawFrameBuffer(bool useFullRefresh) {
   } while (display.nextPage());
 }
 
+// -------------------- NVS и UDP-автопоиск сервера --------------------
+
+void loadSavedServerUrl() {
+  if (prefs.begin("trmnl", true)) {
+    String saved = prefs.getString("server_url", "");
+    prefs.end();
+    if (saved.startsWith("http://") || saved.startsWith("https://")) {
+      activeServerUrl = saved;
+      Serial.printf("[NVS] Сохранённый адрес сервера: %s\n", activeServerUrl.c_str());
+    }
+  }
+}
+
+void saveServerUrl(const String &url) {
+  if (url.isEmpty() || url == activeServerUrl) return;
+  activeServerUrl = url;
+  if (prefs.begin("trmnl", false)) {
+    prefs.putString("server_url", url);
+    prefs.end();
+  }
+  Serial.printf("[NVS] Обновлён адрес сервера: %s\n", activeServerUrl.c_str());
+}
+
+bool discoverServerUrl() {
+  if (WiFi.status() != WL_CONNECTED) return false;
+  lastDiscoveryMs = millis();
+
+  WiFiUDP udp;
+  if (!udp.begin(DISCOVERY_UDP_PORT + 1)) {
+    Serial.println("[UDP] Не удалось открыть сокет автопоиска");
+    return false;
+  }
+
+  const IPAddress bcastAll(255, 255, 255, 255);
+  const IPAddress bcastSubnet = WiFi.broadcastIP();
+  const char *magic = DISCOVERY_MAGIC;
+  const size_t magicLen = strlen(magic);
+
+  Serial.printf("[UDP] Поиск сервера TRMNL (порт %d)...\n", DISCOVERY_UDP_PORT);
+
+  uint32_t startMs = millis();
+  int attempts = 0;
+  uint32_t lastSendMs = 0;
+  bool found = false;
+
+  while ((millis() - startMs) < DISCOVERY_TIMEOUT_MS) {
+    if (attempts < 2 && (millis() - lastSendMs) >= 350) {
+      udp.beginPacket(bcastAll, DISCOVERY_UDP_PORT);
+      udp.write((const uint8_t *)magic, magicLen);
+      udp.endPacket();
+
+      if (bcastSubnet != bcastAll) {
+        udp.beginPacket(bcastSubnet, DISCOVERY_UDP_PORT);
+        udp.write((const uint8_t *)magic, magicLen);
+        udp.endPacket();
+      }
+      lastSendMs = millis();
+      attempts++;
+    }
+
+    int packetSize = udp.parsePacket();
+    if (packetSize > 0) {
+      char buf[256];
+      int len = udp.read(buf, sizeof(buf) - 1);
+      if (len > 0) {
+        buf[len] = '\0';
+        JsonDocument doc;
+        if (!deserializeJson(doc, buf)) {
+          const char *svc = doc["service"] | "";
+          if (strcmp(svc, "trmnl") == 0) {
+            int port = doc["port"] | 8090;
+            String foundUrl = String("http://") + udp.remoteIP().toString() + ":" + String(port);
+            Serial.printf("[UDP] Найден сервер: %s\n", foundUrl.c_str());
+            saveServerUrl(foundUrl);
+            found = true;
+            break;
+          }
+        }
+      }
+    }
+    delay(15);
+  }
+
+  udp.stop();
+  if (!found) {
+    Serial.printf("[UDP] Сервер не найден, остаётся %s\n", activeServerUrl.c_str());
+  }
+  return found;
+}
+
+// -------------------- ArduinoOTA (обновление по Wi-Fi) --------------------
+
+void setupOTA() {
+#if OTA_ENABLED
+  ArduinoOTA.setPort(OTA_PORT);
+  ArduinoOTA.setHostname(OTA_HOSTNAME);
+  if (strlen(OTA_PASSWORD) > 0) {
+    ArduinoOTA.setPassword(OTA_PASSWORD);
+  }
+
+  ArduinoOTA.onStart([]() {
+    otaInProgress = true;
+    Serial.println("[OTA] Начинаю обновление прошивки...");
+    showStatusScreen("OTA Update...",
+                     String("Host: ") + OTA_HOSTNAME + ".local",
+                     "Do not unplug power!");
+  });
+
+  ArduinoOTA.onEnd([]() {
+    otaInProgress = false;
+    Serial.println("\n[OTA] Готово! Перезагрузка...");
+  });
+
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    static unsigned int lastPct = 999;
+    unsigned int pct = total ? (progress * 100U) / total : 0;
+    if (pct != lastPct && (pct % 10 == 0 || pct == 100)) {
+      lastPct = pct;
+      Serial.printf("[OTA] Прогресс: %u%%\n", pct);
+    }
+  });
+
+  ArduinoOTA.onError([](ota_error_t error) {
+    otaInProgress = false;
+    Serial.printf("[OTA] Ошибка [%u]\n", (unsigned)error);
+  });
+
+  ArduinoOTA.begin();
+  Serial.printf("[OTA] Активно: %s.local:%d\n", OTA_HOSTNAME, OTA_PORT);
+#endif
+}
+
+// -------------------- HTTP-обмен с сервером --------------------
+
 void sendDeviceEvent(const String &eventName, const String &value) {
   if (WiFi.status() != WL_CONNECTED) return;
 
   HTTPClient http;
-  String url = String(SERVER_URL) + "/api/device/event";
+  String url = activeServerUrl + "/api/device/event";
   http.setTimeout(HTTP_TIMEOUT_MS);
   if (!http.begin(url)) return;
 
@@ -119,7 +268,7 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
   if (WiFi.status() != WL_CONNECTED) return false;
 
   HTTPClient http;
-  String url = String(SERVER_URL) + "/api/device/frame.bin?client=esp32";
+  String url = activeServerUrl + "/api/device/frame.bin?client=esp32";
   http.setTimeout(HTTP_TIMEOUT_MS);
   if (!http.begin(url)) {
     Serial.println("[HTTP] Не удалось открыть URL frame.bin");
@@ -184,13 +333,13 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
   return true;
 }
 
-void doHeartbeatAndSync(bool forceFetch = false) {
-  if (WiFi.status() != WL_CONNECTED) return;
+bool doHeartbeatAndSync(bool forceFetch = false) {
+  if (WiFi.status() != WL_CONNECTED) return false;
 
   HTTPClient http;
-  String url = String(SERVER_URL) + "/api/device/heartbeat";
+  String url = activeServerUrl + "/api/device/heartbeat";
   http.setTimeout(HTTP_TIMEOUT_MS);
-  if (!http.begin(url)) return;
+  if (!http.begin(url)) return false;
 
   http.addHeader("Content-Type", "application/json");
   JsonDocument req;
@@ -208,9 +357,9 @@ void doHeartbeatAndSync(bool forceFetch = false) {
   int code = http.POST(body);
 
   if (code != HTTP_CODE_OK) {
-    Serial.printf("[HTTP] heartbeat ошибка: %d\n", code);
+    Serial.printf("[HTTP] heartbeat ошибка (%s): %d\n", activeServerUrl.c_str(), code);
     http.end();
-    return;
+    return false;
   }
 
   String respText = http.getString();
@@ -220,7 +369,7 @@ void doHeartbeatAndSync(bool forceFetch = false) {
   DeserializationError err = deserializeJson(resp, respText);
   if (err) {
     Serial.printf("[JSON] Ошибка разбора ответа heartbeat: %s\n", err.c_str());
-    return;
+    return false;
   }
 
   if (resp["poll_interval_ms"].is<uint32_t>()) {
@@ -235,6 +384,7 @@ void doHeartbeatAndSync(bool forceFetch = false) {
   if (needsUpdate || forceFetch || (newHash.length() && newHash != currentHash)) {
     downloadAndDisplayFrame(newHash, refreshMode);
   }
+  return true;
 }
 
 // -------------------- Локальный HTTP-сервер ESP32 --------------------
@@ -251,6 +401,10 @@ void handleLocalStatus() {
   doc["frame_hash"] = currentHash;
   doc["mode"] = currentMode;
   doc["partial_count"] = partialCount;
+  doc["server_url"] = activeServerUrl;
+#if OTA_ENABLED
+  doc["ota_host"] = String(OTA_HOSTNAME) + ".local";
+#endif
 
   String out;
   serializeJson(doc, out);
@@ -268,6 +422,21 @@ void handleLocalRefresh() {
   localServer.send(200, "application/json", "{\"ok\":true,\"queued\":true}");
 }
 
+void handleLocalDiscover() {
+  bool found = discoverServerUrl();
+  if (found) {
+    failedHeartbeats = 0;
+    refreshRequested = true;
+  }
+  JsonDocument doc;
+  doc["ok"] = true;
+  doc["found"] = found;
+  doc["server_url"] = activeServerUrl;
+  String out;
+  serializeJson(doc, out);
+  localServer.send(200, "application/json", out);
+}
+
 void handleLocalMode() {
   // Позволяет напрямую пробросить переключение режима через ESP32 на сервер
   if (localServer.hasArg("plain")) {
@@ -283,7 +452,7 @@ void handleLocalMode() {
 
 void connectWiFi() {
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // минимальная задержка на push-запросы
+  WiFi.setSleep(false);  // минимальная задержка на push-запросы и OTA
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.printf("[WiFi] Подключение к %s", WIFI_SSID);
 
@@ -308,7 +477,7 @@ void connectWiFi() {
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n=== TRMNL 7.5\" E-Ink Client ===");
+  Serial.println("\n=== TRMNL 7.5\" E-Ink Client FW " FW_VERSION " ===");
 
   // КРИТИЧНО для Waveshare e-Paper ESP32 Driver Board:
   // переназначаем SPI на нестандартные пины (13/12/14/15) ДО display.init()
@@ -318,10 +487,17 @@ void setup() {
   display.init(115200, true, 2, false);
   display.setRotation(0);
 
+  loadSavedServerUrl();
   connectWiFi();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    discoverServerUrl();
+    setupOTA();
+  }
 
   localServer.on("/status", HTTP_GET, handleLocalStatus);
   localServer.on("/refresh", HTTP_POST, handleLocalRefresh);
+  localServer.on("/discover", HTTP_POST, handleLocalDiscover);
   localServer.on("/mode", HTTP_POST, handleLocalMode);
   localServer.begin();
   Serial.printf("[HTTP] Локальный push-сервер запущен на порту %d\n", DEVICE_HTTP_PORT);
@@ -329,19 +505,32 @@ void setup() {
   if (WiFi.status() == WL_CONNECTED) {
     showStatusScreen("TRMNL 7.5\" Ready",
                      String("IP: ") + WiFi.localIP().toString(),
-                     String("Server: ") + SERVER_URL);
+                     String("Server: ") + activeServerUrl);
     sendDeviceEvent("boot", FW_VERSION);
-    doHeartbeatAndSync(true);
+    if (doHeartbeatAndSync(true)) {
+      failedHeartbeats = 0;
+    } else {
+      failedHeartbeats = 1;
+    }
   }
   lastPollMs = millis();
 }
 
 void loop() {
+#if OTA_ENABLED
+  ArduinoOTA.handle();
+  if (otaInProgress) return;
+#endif
+
   localServer.handleClient();
 
   if (WiFi.status() != WL_CONNECTED) {
     delay(3000);
     connectWiFi();
+    if (WiFi.status() == WL_CONNECTED) {
+      discoverServerUrl();
+      setupOTA();
+    }
     return;
   }
 
@@ -354,6 +543,16 @@ void loop() {
 
   if (millis() - lastPollMs >= pollIntervalMs) {
     lastPollMs = millis();
-    doHeartbeatAndSync(false);
+    if (doHeartbeatAndSync(false)) {
+      failedHeartbeats = 0;
+    } else {
+      failedHeartbeats++;
+      if (failedHeartbeats >= DISCOVERY_RETRY_AFTER && (millis() - lastDiscoveryMs) >= 15000) {
+        if (discoverServerUrl()) {
+          failedHeartbeats = 0;
+          doHeartbeatAndSync(true);
+        }
+      }
+    }
   }
 }

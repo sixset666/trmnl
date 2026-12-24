@@ -19,6 +19,16 @@ python run.py
 ```
 Или запустите `start.bat`.
 
+### Тихий автозапуск сервера с Windows (в фоне при входе в систему)
+```powershell
+# Включить автозапуск (через pythonw.exe, без консольного окна; лог в data/server.log)
+powershell -ExecutionPolicy Bypass -File tools\install_autostart.ps1
+
+# Отключить автозапуск
+powershell -ExecutionPolicy Bypass -File tools\uninstall_autostart.ps1
+```
+Сервер защищён от двойного запуска именованным mutex для каждого порта.
+
 - Веб-эмулятор: `http://localhost:8090`
 - Адрес в локальной сети (для ESP32, Windows-программы и Android APK): выводится при запуске (`http://<LAN_IP>:8090`, сейчас `http://192.168.100.64:8090`).
 
@@ -28,8 +38,9 @@ python run.py
 | `Ctrl+Alt+1` | Экран «Задачи» (фильтр: Мой день + Важные / Мой день / Все / конкретный список) |
 | `Ctrl+Alt+2` | Экран «Погода» |
 | `Ctrl+Alt+3` | Экран «2FA» (автоскрытие через 60 сек, настраивается) |
-| `Ctrl+Alt+4` | Экран «Обзор» (часы + погода + топ-5 задач + статус ESP32) |
+| `Ctrl+Alt+4` | Экран «Обзор» (часы + погода + топ-4 задач + кот-решала и статус ESP32) |
 | `Ctrl+Alt+5` | Экран «MCP» (кастомные сводки, таблицы и метрики из вашей IDE) |
+| `Ctrl+Alt+6` | Экран «Фокус» (таймер Помодоро 25/5 «Кот следит за тобой») |
 | `Ctrl+Alt+→` / `←` | Следующий / предыдущий экран |
 | `Ctrl+Alt+R` | Полное обновление с очисткой E-Ink |
 
@@ -100,13 +111,19 @@ npx tauri android build --apk --target aarch64
 | `ESP32 -> Server` | `GET /api/device/frame.bin` | Ровно **48 000 байт** 1-битного буфера (инвертировано под `GxEPD2`). |
 | `ESP32 -> Server` | `POST /api/device/event` | События с платы (`button_press`, `boot`, `error`). |
 | `Server -> ESP32` | `POST http://<ESP32_IP>:80/refresh` | Мгновенный push-вызов обновления при хоткее. |
+| `Server -> ESP32` | `POST http://<ESP32_IP>:80/discover` | Принудительный перепоиск сервера по UDP. |
+
+### Прошивка ESP32: UDP-автопоиск и OTA (по воздуху)
+- **Автопоиск по UDP (`41890`)**: при старте и после 3 неудачных heartbeat плата сама находит сервер `DELUGI_DISCOVER` в локальной сети и сохраняет его адрес в NVS (`Preferences`). Перешивать при смене IP ПК не нужно.
+- **Прошивка по USB (первый раз)**: `cd firmware && pio run -e esp32dev -t upload`
+- **Прошивка по воздуху (ArduinoOTA)**: `cd firmware && pio run -e esp32dev_ota -t upload` (пароль по умолчанию `trmnl1234`, меняется в `firmware/include/config.h`).
 
 ---
 
 ## 5. Встроенный MCP-сервер (для IDE)
 
 В сервер TRMNL встроен чистый **MCP-сервер** (`Streamable HTTP` на `http://127.0.0.1:8090/mcp` + stdio-мост `mcp_stdio.py`) — без встроенных LLM и лишних API-ключей, только прямое управление задачами и 7.5" экраном из вашей IDE:
-- **17 инструментов**: задачи (`list_tasks`, `create_task`, `update_task`, `delete_task`, `add_task_step`, `list_todo_lists`, `create_todo_list`), экран (`switch_screen`, `set_todo_display_filter`, `push_agent_screen`, `get_screen_snapshot`), погода (`get_weather`, `set_weather_city`), устройство (`get_device_status`) и безопасный 2FA (`list_2fa_services` без секретов, `flash_2fa_on_screen` на N секунд, и защищённый `get_2fa_code` — по умолчанию выключен).
+- **19 инструментов**: задачи (`list_tasks`, `create_task`, `update_task`, `delete_task`, `add_task_step`, `list_todo_lists`, `create_todo_list`), экран (`switch_screen`, `set_todo_display_filter`, `push_agent_screen`, `get_screen_snapshot`), Фокус/Помодоро (`start_focus`, `stop_focus`), погода (`get_weather`, `set_weather_city`), устройство (`get_device_status`) и безопасный 2FA (`list_2fa_services` без секретов, `flash_2fa_on_screen` на N секунд, и защищённый `get_2fa_code` — по умолчанию выключен).
 - **3 ресурса**: `trmnl://tasks/my-day`, `trmnl://weather/current`, `trmnl://device/status`.
 - **2 промпта**: `morning_briefing`, `triage_tasks`.
 

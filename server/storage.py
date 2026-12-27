@@ -174,7 +174,7 @@ def default_state() -> dict[str, Any]:
         "previous_mode": "todo",
         "mode_changed_at": time.time(),
         "refresh_nonce": 0,
-        "force_full_refresh": True,
+        "force_full_refresh": False,
         "todo_display_filter": "my_day_important",
         "todo_lists": _default_lists(ts),
         "todos": [
@@ -508,7 +508,7 @@ class Storage:
             self._state["active_mode"] = target
             self._state["mode_changed_at"] = time.time()
             self._state["refresh_nonce"] = int(self._state.get("refresh_nonce", 0)) + 1
-            self._state["force_full_refresh"] = bool(force_full or target != current)
+            self._state["force_full_refresh"] = bool(force_full)
             self._save_unlocked()
             return deepcopy(self._state)
 

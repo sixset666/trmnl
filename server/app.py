@@ -90,8 +90,8 @@ class TRMNLService:
         self._bg_thread: threading.Thread | None = None
 
         self.lan_ip = detect_lan_ip()
-        # Первый рендер при старте
-        self.rebuild_frame(force_full=True, notify=False, push=False)
+        # Первый рендер при старте (partial -> быстрый Ч/Б на 3-color гибридном режиме)
+        self.rebuild_frame(force_full=False, notify=False, push=False)
 
     def _get_weather_snapshot(self, *, force: bool = False) -> dict[str, Any]:
         cfg = self.storage.get_weather_config()
@@ -105,7 +105,7 @@ class TRMNLService:
     def current_frame(self) -> RenderedFrame:
         with self._render_lock:
             if self._current_frame is None:
-                return self.rebuild_frame(force_full=True, notify=False, push=False)
+                return self.rebuild_frame(force_full=False, notify=False, push=False)
             return self._current_frame
 
     def rebuild_frame(
@@ -184,7 +184,7 @@ class TRMNLService:
                 self.storage.start_focus()
         self.storage.set_mode(mode, force_full=force_full)
         new_mode = self.storage.get_active_mode()
-        actual_full = bool(force_full or new_mode != old_mode or mode == "refresh")
+        actual_full = bool(force_full or mode == "refresh")
         frame = self.rebuild_frame(
             force_full=actual_full,
             refresh_mode="full" if actual_full else "partial",
@@ -288,7 +288,7 @@ class TRMNLService:
                     self._last_focus_bucket = -1
                     self._last_focus_push_bucket = -1
                     if mode == "focus":
-                        frame = self.rebuild_frame(force_full=True, notify=True, push=True)
+                        frame = self.rebuild_frame(force_full=False, notify=True, push=True)
                         self.log("SERVER", "FOCUS", "/api/focus", 200, f"Перерыв 5 мин ({frame.frame_hash})")
                     else:
                         self.sse.publish("state_updated", {"focus_phase": "break"})
@@ -298,8 +298,8 @@ class TRMNLService:
                     self._last_focus_push_bucket = -1
                     if mode == "focus":
                         prev = self.storage.get_previous_mode()
-                        self.storage.set_mode(prev, force_full=True, keep_previous=False)
-                        frame = self.rebuild_frame(force_full=True, notify=True, push=True)
+                        self.storage.set_mode(prev, force_full=False, keep_previous=False)
+                        frame = self.rebuild_frame(force_full=False, notify=True, push=True)
                         self.log("SERVER", "FOCUS", "/api/focus", 200, f"Фокус-сессия завершена → {prev} ({frame.frame_hash})")
                     else:
                         self.sse.publish("state_updated", {"focus_finished": True})
@@ -310,8 +310,8 @@ class TRMNLService:
                     elapsed = now_ts - self.storage.get_mode_changed_at()
                     if auto_hide > 0 and elapsed >= auto_hide:
                         prev = self.storage.get_previous_mode()
-                        self.storage.set_mode(prev, force_full=True, keep_previous=False)
-                        frame = self.rebuild_frame(force_full=True, notify=True, push=True)
+                        self.storage.set_mode(prev, force_full=False, keep_previous=False)
+                        frame = self.rebuild_frame(force_full=False, notify=True, push=True)
                         self.log("SERVER", "TIMER", "/api/mode", 200, f"Автоскрытие 2FA → {prev} ({frame.frame_hash})")
                         continue
 
@@ -331,8 +331,8 @@ class TRMNLService:
                     expires_at = agent_scr.get("expires_at")
                     if expires_at and now_ts >= float(expires_at):
                         prev = self.storage.get_previous_mode()
-                        self.storage.set_mode(prev, force_full=True, keep_previous=False)
-                        frame = self.rebuild_frame(force_full=True, notify=True, push=True)
+                        self.storage.set_mode(prev, force_full=False, keep_previous=False)
+                        frame = self.rebuild_frame(force_full=False, notify=True, push=True)
                         self.log("SERVER", "TIMER", "/api/mode", 200, f"Автовозврат экрана Агент → {prev} ({frame.frame_hash})")
                     elif clock_bucket != self._last_minute_key:
                         self._last_minute_key = clock_bucket
@@ -499,7 +499,7 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
         service._last_focus_push_bucket = -1
         switch_now = bool(body.get("switch_now", True))
         if switch_now:
-            frame = service.switch_mode("focus", force_full=True, source="web:focus")
+            frame = service.switch_mode("focus", force_full=False, source="web:focus")
         else:
             frame = service.rebuild_frame(refresh_mode="partial", notify=True, push=service.storage.get_active_mode() == "focus")
         service.log("WEB", "POST", "/api/focus/start", 200, f"{focus['task_text'][:36]} ({focus['work_sec'] // 60} мин)")
@@ -512,7 +512,7 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
         service._last_focus_push_bucket = -1
         if service.storage.get_active_mode() == "focus":
             prev = service.storage.get_previous_mode()
-            frame = service.switch_mode(prev, force_full=True, source="web:focus_stop")
+            frame = service.switch_mode(prev, force_full=False, source="web:focus_stop")
         else:
             frame = service.rebuild_frame(refresh_mode="partial", notify=True, push=True)
         service.log("WEB", "POST", "/api/focus/stop", 200, f"Остановлено → {frame.mode}")
@@ -778,7 +778,7 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
         screen = service.storage.set_agent_screen(body)
         switch_now = bool(body.get("switch_now", True))
         if switch_now:
-            frame = service.switch_mode("agent", force_full=True, source="web:agent_screen")
+            frame = service.switch_mode("agent", force_full=False, source="web:agent_screen")
         else:
             frame = service.rebuild_frame(refresh_mode="partial", notify=True, push=service.storage.get_active_mode() == "agent")
         return jsonify({"ok": True, "screen": screen, "active_mode": frame.mode, "frame_hash": frame.frame_hash})

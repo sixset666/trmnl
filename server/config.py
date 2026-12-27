@@ -36,7 +36,7 @@ MODE_LABELS = {
 
 # Интервалы обновления
 WEATHER_CACHE_SECONDS = 900  # 15 минут
-CLOCK_REFRESH_MINUTES = 5    # бережное фоновое обновление часов для 3-color E-Ink
+CLOCK_REFRESH_MINUTES = 15   # бережное фоновое обновление часов для 3-color E-Ink
 DEVICE_ONLINE_TIMEOUT_SECONDS = 45
 DEVICE_POLL_INTERVAL_MS = 3000
 DEVICE_PUSH_TIMEOUT_SECONDS = 1.5

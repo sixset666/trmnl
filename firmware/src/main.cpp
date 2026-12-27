@@ -1,5 +1,5 @@
 /*
- * TRMNL 7.5" 3-Color E-Ink (FW 1.2.1) — тонкий клиент для
+ * TRMNL 7.5" 3-Color E-Ink (FW 1.3.0) — тонкий клиент для
  * Waveshare e-Paper ESP32 Driver Board Rev 3 + HINK-E075A07-A0 (880x528, Ч/Б/Красный, SSD1677).
  *
  * Формат /api/device/frame.bin:
@@ -79,6 +79,16 @@ static uint32_t lastDiscoveryMs = 0;
 static uint32_t pollIntervalMs = POLL_INTERVAL_MS;
 static uint16_t partialCount = 0;
 static uint16_t failedHeartbeats = 0;
+static uint32_t lastDrawMs = 0;
+
+#if defined(PANEL_IS_3COLOR)
+// Настройки экспериментального быстрого Ч/Б режима для SSD1677 (cmd 0x32 custom LUT)
+static String fastMode = "hybrid";   // "hybrid" | "fast" | "color"
+static bool fastInvert = false;      // инверсия полярности VSH1/VSL, если фон окажется чёрным
+static uint8_t fastShake = 8;        // длительность фаз встряски (Group 0, 2 повтора)
+static uint8_t fastClear = 10;       // длительность фаз очистки (Group 1)
+static uint8_t fastHold = 14;        // длительность финальной записи (Group 2)
+#endif
 
 // -------------------- Вспомогательные функции --------------------
 
@@ -108,11 +118,184 @@ void showStatusScreen(const String &title, const String &line1, const String &li
   } while (display.nextPage());
 }
 
+#if defined(PANEL_IS_3COLOR)
+// -------------------- Низкоуровневый SSD1677 FAST BW (custom LUT) --------------------
+
+static const SPISettings kSsdSpiSettings(4000000, MSBFIRST, SPI_MODE0);
+
+static void ssdCmd(uint8_t cmd) {
+  epdSpi.beginTransaction(kSsdSpiSettings);
+  digitalWrite(EPD_DC, LOW);
+  digitalWrite(EPD_CS, LOW);
+  epdSpi.transfer(cmd);
+  digitalWrite(EPD_CS, HIGH);
+  epdSpi.endTransaction();
+}
+
+static void ssdData(uint8_t d) {
+  epdSpi.beginTransaction(kSsdSpiSettings);
+  digitalWrite(EPD_DC, HIGH);
+  digitalWrite(EPD_CS, LOW);
+  epdSpi.transfer(d);
+  digitalWrite(EPD_CS, HIGH);
+  epdSpi.endTransaction();
+}
+
+static void ssdDataBuf(const uint8_t *buf, size_t len) {
+  if (!buf || len == 0) return;
+  epdSpi.beginTransaction(kSsdSpiSettings);
+  digitalWrite(EPD_DC, HIGH);
+  digitalWrite(EPD_CS, LOW);
+  for (size_t i = 0; i < len; i++) {
+    epdSpi.transfer(buf[i]);
+  }
+  digitalWrite(EPD_CS, HIGH);
+  epdSpi.endTransaction();
+}
+
+static uint32_t ssdWaitBusy(const char *tag, uint32_t timeoutMs = 15000) {
+  uint32_t startMs = millis();
+  while (digitalRead(EPD_BUSY) == HIGH) {
+    if ((millis() - startMs) >= timeoutMs) {
+      uint32_t elapsed = millis() - startMs;
+      Serial.printf("[SSD1677] %s TIMEOUT after %u ms\n", tag, (unsigned)elapsed);
+      return elapsed;
+    }
+    delay(2);
+  }
+  uint32_t elapsed = millis() - startMs;
+  Serial.printf("[SSD1677] %s done in %u ms\n", tag, (unsigned)elapsed);
+  return elapsed;
+}
+
+static void drawFrameBufferFastBW() {
+  if (!bwReady) {
+    Serial.println("[EPD] bwStrips не выделены!");
+    return;
+  }
+
+  // 1. Аппаратный и программный сброс контроллера SSD1677
+  digitalWrite(EPD_RST, LOW);
+  delay(10);
+  digitalWrite(EPD_RST, HIGH);
+  delay(10);
+  ssdCmd(0x12);  // SWRESET
+  ssdWaitBusy("SWRESET", 2000);
+
+  // 2. Штатная инициализация GDEH075Z90 (точно как в GxEPD2_750c_Z90::_InitDisplay)
+  ssdCmd(0x0C);  // Booster Soft start setting
+  ssdData(0xAE); ssdData(0xC7); ssdData(0xC3); ssdData(0xC0); ssdData(0x40);
+
+  ssdCmd(0x01);  // Set MUX as 527
+  ssdData(0x0F); ssdData(0x02); ssdData(0x00);
+
+  ssdCmd(0x11);  // Data entry mode (X inc, Y inc)
+  ssdData(0x03);
+
+  ssdCmd(0x44);  // RAM X start/end: 0..879
+  ssdData(0x00); ssdData(0x00); ssdData(0x6F); ssdData(0x03);
+
+  ssdCmd(0x45);  // RAM Y start/end: 0..527
+  ssdData(0x00); ssdData(0x00); ssdData(0x0F); ssdData(0x02);
+
+  ssdCmd(0x3C);  // Border waveform control
+  ssdData(0x01); // LUT1, for white
+
+  ssdCmd(0x18);  // Temperature sensor selection
+  ssdData(0x80); // internal temperature sensor
+
+  // Загружаем заводские напряжения VGH/VSH1/VSH2/VSL/VCOM из OTP (без долгого refresh)
+  ssdCmd(0x22);
+  ssdData(0xB1);
+  ssdCmd(0x20);
+  ssdWaitBusy("OTP_VOLT", 2000);
+
+  // 3. Кастомная 105-байтная LUT для быстрого Ч/Б без фазы красного пигмента
+  uint8_t lut[105];
+  memset(lut, 0, sizeof(lut));
+  // LUT0 (цель 0x24=0, Чёрный)
+  lut[0]  = 0x60; lut[1]  = 0xA0; lut[2]  = 0x50;
+  // LUT1 (цель 0x24=1, Белый)
+  lut[10] = 0x90; lut[11] = 0x50; lut[12] = 0xA0;
+  // LUT2 (дубль LUT0)
+  lut[20] = 0x60; lut[21] = 0xA0; lut[22] = 0x50;
+  // LUT3 (дубль LUT1)
+  lut[30] = 0x90; lut[31] = 0x50; lut[32] = 0xA0;
+  // LUT4 (40..49, VCOM) = 0x00 (DCVCOM)
+  // Group 0 timing: 2 повтора встряски
+  lut[50] = fastShake; lut[51] = fastShake; lut[54] = 1;
+  // Group 1 timing: очистка
+  lut[55] = fastClear; lut[56] = fastClear;
+  // Group 2 timing: финальная запись
+  lut[60] = fastHold;  lut[61] = fastHold;
+  // Frame rate control (~50 Гц)
+  lut[100] = 0x22; lut[101] = 0x22; lut[102] = 0x22; lut[103] = 0x22; lut[104] = 0x22;
+  ssdCmd(0x32);
+  ssdDataBuf(lut, sizeof(lut));
+
+  // 4. Bypass RED RAM as 0
+  ssdCmd(0x21);
+  ssdData(0x40);
+  ssdData(0x00);
+
+  // 5. Запись объединённого Ч/Б кадра (чёрный | красный -> чёрные чернила) в RAM 0x24
+  ssdCmd(0x4E); ssdData(0x00); ssdData(0x00);
+  ssdCmd(0x4F); ssdData(0x00); ssdData(0x00);
+  ssdCmd(0x24);
+
+  uint8_t rowBuf[110];
+  size_t pos = 0;
+  for (uint8_t s = 0; s < STRIP_COUNT; s++) {
+    const uint8_t *bw = bwStrips[s];
+    const uint8_t *rd = (hasRedPlane && redReady) ? redStrips[s] : nullptr;
+    for (size_t i = 0; i < STRIP_BYTES; i++) {
+      uint8_t ink = bw[i] | (rd ? rd[i] : 0);
+      rowBuf[pos++] = fastInvert ? ink : (uint8_t)(~ink);
+      if (pos == sizeof(rowBuf)) {
+        ssdDataBuf(rowBuf, pos);
+        pos = 0;
+      }
+    }
+  }
+  if (pos > 0) {
+    ssdDataBuf(rowBuf, pos);
+  }
+
+  // 6. Обнуляем RED RAM (0x26)
+  ssdCmd(0x4E); ssdData(0x00); ssdData(0x00);
+  ssdCmd(0x4F); ssdData(0x00); ssdData(0x00);
+  ssdCmd(0x26);
+
+  memset(rowBuf, 0x00, sizeof(rowBuf));
+  size_t remain = PLANE_BYTES;
+  while (remain > 0) {
+    size_t chunk = (remain < sizeof(rowBuf)) ? remain : sizeof(rowBuf);
+    ssdDataBuf(rowBuf, chunk);
+    remain -= chunk;
+  }
+
+  // 7. Запускаем обновление по загруженной LUT (без перезагрузки OTP LUT)
+  ssdCmd(0x22);
+  ssdData(0xC7);
+  ssdCmd(0x20);
+  lastDrawMs = ssdWaitBusy("FAST_BW", 15000);
+}
+#endif
+
 void drawFrameBuffer(bool useFullRefresh) {
   if (!bwReady) {
     Serial.println("[EPD] bwStrips не выделены!");
     return;
   }
+
+#if defined(PANEL_IS_3COLOR)
+  bool wantColor3C = (fastMode == "color") || (fastMode == "hybrid" && useFullRefresh);
+  if (!wantColor3C) {
+    partialCount = 0;
+    drawFrameBufferFastBW();
+    return;
+  }
+#endif
 
   const int16_t w = SCREEN_WIDTH;
   const int16_t h = SCREEN_HEIGHT;
@@ -122,10 +305,11 @@ void drawFrameBuffer(bool useFullRefresh) {
   if (oy < 0) oy = 0;
 
 #if defined(PANEL_IS_3COLOR)
-  (void)useFullRefresh;
+  uint32_t drawStartMs = millis();
   display.setFullWindow();
   partialCount = 0;
 #else
+  uint32_t drawStartMs = millis();
   if (useFullRefresh || partialCount >= MAX_PARTIAL_BEFORE_FULL) {
     display.setFullWindow();
     partialCount = 0;
@@ -158,6 +342,10 @@ void drawFrameBuffer(bool useFullRefresh) {
     delay(50);
   }
   display.powerOff();
+  lastDrawMs = millis() - drawStartMs;
+  Serial.printf("[EPD] 3-COLOR done in %u ms\n", (unsigned)lastDrawMs);
+#else
+  lastDrawMs = millis() - drawStartMs;
 #endif
 }
 
@@ -166,6 +354,16 @@ void drawFrameBuffer(bool useFullRefresh) {
 void loadSavedServerUrl() {
   if (prefs.begin("trmnl", true)) {
     String saved = prefs.getString("server_url", "");
+#if defined(PANEL_IS_3COLOR)
+    String fm = prefs.getString("fast_mode", "hybrid");
+    if (fm == "hybrid" || fm == "fast" || fm == "color") fastMode = fm;
+    fastInvert = prefs.getBool("fast_inv", false);
+    fastShake = prefs.getUChar("fast_shake", 8);
+    fastClear = prefs.getUChar("fast_clear", 10);
+    fastHold = prefs.getUChar("fast_hold", 14);
+    Serial.printf("[NVS] Fast LUT: mode=%s inv=%d shake=%u clear=%u hold=%u\n",
+                  fastMode.c_str(), (int)fastInvert, fastShake, fastClear, fastHold);
+#endif
     prefs.end();
     if (saved.startsWith("http://") || saved.startsWith("https://")) {
       activeServerUrl = saved;
@@ -410,12 +608,19 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
 
   String finalHash = hdrHash.length() ? hdrHash : expectedHash;
   String finalRefresh = hdrRefresh.length() ? hdrRefresh : refreshMode;
+#if defined(PANEL_IS_3COLOR)
+  bool useFull = (finalRefresh == "full");
+  bool wantColor3C = (fastMode == "color") || (fastMode == "hybrid" && useFull);
+  const char *modeTag = wantColor3C ? "3-COLOR" : "FAST-BW";
+#else
   bool useFull = (finalRefresh == "full") || currentHash.isEmpty();
+  const char *modeTag = hasRedPlane ? "3-COLOR" : "BW";
+#endif
 
   Serial.printf("[EPD] Отрисовка %s (%s, %s), hash=%s\n",
                 hdrMode.c_str(),
                 useFull ? "FULL" : "PARTIAL",
-                hasRedPlane ? "3-COLOR" : "BW",
+                modeTag,
                 finalHash.c_str());
 
   drawFrameBuffer(useFull);
@@ -496,6 +701,14 @@ void handleLocalStatus() {
   doc["has_red_plane"] = hasRedPlane;
   doc["red_ready"] = redReady;
   doc["max_alloc_heap"] = ESP.getMaxAllocHeap();
+  doc["last_draw_ms"] = lastDrawMs;
+#if defined(PANEL_IS_3COLOR)
+  doc["fast_mode"] = fastMode;
+  doc["fast_invert"] = fastInvert;
+  doc["fast_shake"] = fastShake;
+  doc["fast_clear"] = fastClear;
+  doc["fast_hold"] = fastHold;
+#endif
   doc["resolution"] = String(display.width()) + "x" + String(display.height());
   doc["server_url"] = activeServerUrl;
 #if OTA_ENABLED
@@ -543,6 +756,82 @@ void handleLocalMode() {
     }
   }
   localServer.send(200, "application/json", "{\"ok\":true}");
+}
+
+void handleLocalFastCfg() {
+#if defined(PANEL_IS_3COLOR)
+  bool changed = false;
+  if (localServer.hasArg("mode")) {
+    String m = localServer.arg("mode");
+    m.toLowerCase();
+    if (m == "hybrid" || m == "fast" || m == "color") {
+      fastMode = m;
+      changed = true;
+    }
+  }
+  if (localServer.hasArg("invert")) {
+    fastInvert = (localServer.arg("invert").toInt() != 0);
+    changed = true;
+  }
+  if (localServer.hasArg("shake")) {
+    long v = localServer.arg("shake").toInt();
+    if (v < 1) v = 1;
+    if (v > 30) v = 30;
+    fastShake = (uint8_t)v;
+    changed = true;
+  }
+  if (localServer.hasArg("clear")) {
+    long v = localServer.arg("clear").toInt();
+    if (v < 1) v = 1;
+    if (v > 40) v = 40;
+    fastClear = (uint8_t)v;
+    changed = true;
+  }
+  if (localServer.hasArg("hold")) {
+    long v = localServer.arg("hold").toInt();
+    if (v < 2) v = 2;
+    if (v > 50) v = 50;
+    fastHold = (uint8_t)v;
+    changed = true;
+  }
+
+  if (changed && prefs.begin("trmnl", false)) {
+    prefs.putString("fast_mode", fastMode);
+    prefs.putBool("fast_inv", fastInvert);
+    prefs.putUChar("fast_shake", fastShake);
+    prefs.putUChar("fast_clear", fastClear);
+    prefs.putUChar("fast_hold", fastHold);
+    prefs.end();
+    Serial.printf("[FAST_CFG] mode=%s inv=%d shake=%u clear=%u hold=%u\n",
+                  fastMode.c_str(), (int)fastInvert, fastShake, fastClear, fastHold);
+  }
+
+  bool doRedraw = changed;
+  if (localServer.hasArg("redraw")) {
+    doRedraw = (localServer.arg("redraw").toInt() != 0);
+  }
+  bool redrawn = false;
+  if (doRedraw && bwReady && currentHash.length() > 0) {
+    drawFrameBuffer(fastMode == "color");
+    redrawn = true;
+  }
+
+  JsonDocument doc;
+  doc["ok"] = true;
+  doc["changed"] = changed;
+  doc["redrawn"] = redrawn;
+  doc["fast_mode"] = fastMode;
+  doc["fast_invert"] = fastInvert;
+  doc["fast_shake"] = fastShake;
+  doc["fast_clear"] = fastClear;
+  doc["fast_hold"] = fastHold;
+  doc["last_draw_ms"] = lastDrawMs;
+  String out;
+  serializeJson(doc, out);
+  localServer.send(200, "application/json", out);
+#else
+  localServer.send(200, "application/json", "{\"ok\":false,\"error\":\"not_3color_panel\"}");
+#endif
 }
 
 void connectWiFi() {
@@ -631,6 +920,7 @@ void setup() {
   localServer.on("/refresh", HTTP_POST, handleLocalRefresh);
   localServer.on("/discover", HTTP_POST, handleLocalDiscover);
   localServer.on("/mode", HTTP_POST, handleLocalMode);
+  localServer.on("/fast_cfg", HTTP_GET, handleLocalFastCfg);
   localServer.begin();
   Serial.printf("[HTTP] Локальный push-сервер запущен на порту %d\n", DEVICE_HTTP_PORT);
 

@@ -60,35 +60,34 @@ FONTS_DIR = Path(r"C:\Windows\Fonts")
 
 FONT_CANDIDATES = {
     "regular": [
-        FONTS_DIR / "seguisb.ttf",
-        FONTS_DIR / "segoeuib.ttf",
-        FONTS_DIR / "segoeui.ttf",
-        FONTS_DIR / "arialbd.ttf",
+        FONTS_DIR / "verdana.ttf",
+        FONTS_DIR / "tahoma.ttf",
+        FONTS_DIR / "arial.ttf",
     ],
     "semibold": [
-        FONTS_DIR / "seguisb.ttf",
-        FONTS_DIR / "segoeuib.ttf",
+        FONTS_DIR / "tahomabd.ttf",
+        FONTS_DIR / "verdanab.ttf",
         FONTS_DIR / "arialbd.ttf",
     ],
     "bold": [
-        FONTS_DIR / "segoeuib.ttf",
-        FONTS_DIR / "arialbd.ttf",
+        FONTS_DIR / "verdanab.ttf",
         FONTS_DIR / "tahomabd.ttf",
+        FONTS_DIR / "arialbd.ttf",
     ],
     "light": [
-        FONTS_DIR / "seguisb.ttf",
-        FONTS_DIR / "segoeui.ttf",
+        FONTS_DIR / "verdana.ttf",
+        FONTS_DIR / "tahoma.ttf",
         FONTS_DIR / "arial.ttf",
     ],
     "mono": [
+        FONTS_DIR / "verdanab.ttf",
+        FONTS_DIR / "tahomabd.ttf",
         FONTS_DIR / "consolab.ttf",
-        FONTS_DIR / "CascadiaMono.ttf",
-        FONTS_DIR / "arialbd.ttf",
     ],
     "mono_bold": [
+        FONTS_DIR / "verdanab.ttf",
+        FONTS_DIR / "tahomabd.ttf",
         FONTS_DIR / "consolab.ttf",
-        FONTS_DIR / "CascadiaMono.ttf",
-        FONTS_DIR / "arialbd.ttf",
     ],
 }
 

@@ -28,6 +28,7 @@
 #include <Preferences.h>
 #include <ArduinoJson.h>
 #include <GxEPD2_BW.h>
+#include <GxEPD2_3C.h>
 
 #include "config.h"
 
@@ -35,8 +36,14 @@
   #include <ArduinoOTA.h>
 #endif
 
-// Выбор драйвера 7.5" дисплея (постраничный буфер HEIGHT / 4 = 12 КБ вместо 48 КБ в .dram0.bss)
-#if defined(PANEL_GDEY075T7)
+// Выбор драйвера 7.5" дисплея
+#if defined(PANEL_HINK_E075A07)
+  // HINK-E075A07-A0 / GDEH075Z90 (880x528, Ч/Б/Красный, SSD1677)
+  // Постраничный буфер HEIGHT / 8 = 66 строк x 2 слоя (~14.5 КБ в .dram0.bss)
+  GxEPD2_3C<GxEPD2_750c_Z90, GxEPD2_750c_Z90::HEIGHT / 8> display(
+      GxEPD2_750c_Z90(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
+  #define PANEL_IS_3COLOR 1
+#elif defined(PANEL_GDEY075T7)
   GxEPD2_BW<GxEPD2_750_GDEY075T7, GxEPD2_750_GDEY075T7::HEIGHT / 4> display(
       GxEPD2_750_GDEY075T7(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
 #elif defined(PANEL_WAVESHARE_750_V1)
@@ -101,6 +108,12 @@ void drawFrameBuffer(bool useFullRefresh) {
     Serial.println("[EPD] frameBuffer не выделен!");
     return;
   }
+#if defined(PANEL_IS_3COLOR)
+  // 3-цветные панели (SSD1677 / Z90) требуют полного обновления
+  (void)useFullRefresh;
+  display.setFullWindow();
+  partialCount = 0;
+#else
   if (useFullRefresh || partialCount >= MAX_PARTIAL_BEFORE_FULL) {
     display.setFullWindow();
     partialCount = 0;
@@ -108,12 +121,21 @@ void drawFrameBuffer(bool useFullRefresh) {
     display.setPartialWindow(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
     partialCount++;
   }
+#endif
+
+  int16_t ox = (display.width() - SCREEN_WIDTH) / 2;
+  int16_t oy = (display.height() - SCREEN_HEIGHT) / 2;
+  if (ox < 0) ox = 0;
+  if (oy < 0) oy = 0;
 
   display.firstPage();
   do {
     display.fillScreen(GxEPD_WHITE);
     // Сервер присылает уже инвертированные биты: 1=чёрный, 0=белый
-    display.drawBitmap(0, 0, frameBuffer, SCREEN_WIDTH, SCREEN_HEIGHT, GxEPD_BLACK, GxEPD_WHITE);
+    display.drawBitmap(ox, oy, frameBuffer, SCREEN_WIDTH, SCREEN_HEIGHT, GxEPD_BLACK, GxEPD_WHITE);
+    if (ox >= 2 && oy >= 2) {
+      display.drawRect(ox - 2, oy - 2, SCREEN_WIDTH + 4, SCREEN_HEIGHT + 4, GxEPD_BLACK);
+    }
   } while (display.nextPage());
 }
 
@@ -506,7 +528,8 @@ void setup() {
   display.epd2.selectSPI(epdSpi, SPISettings(4000000, MSBFIRST, SPI_MODE0));
   display.init(115200, true, 10, false);
   display.setRotation(0);
-  Serial.printf("[EPD] HSPI(SCK=%d,MOSI=%d,CS=%d) DC=%d RST=%d BUSY=%d (level=%d)\n",
+  Serial.printf("[EPD] %dx%d HSPI(SCK=%d,MOSI=%d,CS=%d) DC=%d RST=%d BUSY=%d (level=%d)\n",
+                display.width(), display.height(),
                 EPD_SCK, EPD_MOSI, EPD_CS, EPD_DC, EPD_RST, EPD_BUSY, digitalRead(EPD_BUSY));
 
   loadSavedServerUrl();

@@ -1,5 +1,5 @@
 /*
- * TRMNL 7.5" 3-Color E-Ink (FW 1.3.0) — тонкий клиент для
+ * TRMNL 7.5" 3-Color E-Ink (FW 1.3.1) — тонкий клиент для
  * Waveshare e-Paper ESP32 Driver Board Rev 3 + HINK-E075A07-A0 (880x528, Ч/Б/Красный, SSD1677).
  *
  * Формат /api/device/frame.bin:
@@ -82,12 +82,15 @@ static uint16_t failedHeartbeats = 0;
 static uint32_t lastDrawMs = 0;
 
 #if defined(PANEL_IS_3COLOR)
-// Настройки экспериментального быстрого Ч/Б режима для SSD1677 (cmd 0x32 custom LUT)
+// Настройки быстрого Ч/Б режима для SSD1677 (Split-Phase LUT v2, cmd 0x32)
 static String fastMode = "hybrid";   // "hybrid" | "fast" | "color"
-static bool fastInvert = false;      // инверсия полярности VSH1/VSL, если фон окажется чёрным
-static uint8_t fastShake = 8;        // длительность фаз встряски (Group 0, 2 повтора)
-static uint8_t fastClear = 10;       // длительность фаз очистки (Group 1)
-static uint8_t fastHold = 14;        // длительность финальной записи (Group 2)
+static bool fastInvert = false;      // инверсия полярности при необходимости
+static uint8_t fastShake = 6;        // Group 0 фаза A (короткая встряска VSH1, ~120мс)
+static uint8_t fastClear = 14;       // Group 0 фазы B+C (выбеливание всего экрана VSL, ~560мс)
+static uint8_t fastHold = 18;        // Group 1 фазы A+B (чистая запись чёрного VSH1 при LUT1=VSS, ~720мс)
+static uint8_t fastTrim = 0;         // Group 2 опциональная добелка фона (0..20 кадров VSL только на LUT1)
+static uint8_t fastVsh = 0;          // 0 = заводские напряжения OTP; иначе регистр 0x04 VSH1 (напр. 0x41 = 15V)
+static bool localRedrawRequested = false;
 #endif
 
 // -------------------- Вспомогательные функции --------------------
@@ -210,24 +213,36 @@ static void drawFrameBufferFastBW() {
   ssdCmd(0x20);
   ssdWaitBusy("OTP_VOLT", 2000);
 
-  // 3. Кастомная 105-байтная LUT для быстрого Ч/Б без фазы красного пигмента
+  if (fastVsh > 0) {
+    ssdCmd(0x04);
+    ssdData(fastVsh);
+    ssdData(0xA8);
+    ssdData(0x32);
+  }
+
+  // 3. Split-Phase 105-байтная LUT v2 (убирает cross-talk и лишние негативные вспышки)
   uint8_t lut[105];
   memset(lut, 0, sizeof(lut));
-  // LUT0 (цель 0x24=0, Чёрный)
-  lut[0]  = 0x60; lut[1]  = 0xA0; lut[2]  = 0x50;
-  // LUT1 (цель 0x24=1, Белый)
-  lut[10] = 0x90; lut[11] = 0x50; lut[12] = 0xA0;
-  // LUT2 (дубль LUT0)
-  lut[20] = 0x60; lut[21] = 0xA0; lut[22] = 0x50;
-  // LUT3 (дубль LUT1)
-  lut[30] = 0x90; lut[31] = 0x50; lut[32] = 0xA0;
+
+  // Group 0: ОДИНАКОВАЯ очистка всего экрана в чистый белый (без негативных вспышек!)
+  //   0x68 = 01 10 10 00 (A=VSH1 коротко, B=VSL, C=VSL, D=VSS пауза)
+  // Group 1: ЧИСТАЯ запись ТОЛЬКО чёрного (LUT0=VSH1), пока белые пиксели в VSS (0V) — НОЛЬ cross-talk!
+  //   LUT0 = 0x55 (01 01 01 01), LUT1 = 0x00 (00 00 00 00)
+  // Group 2 (опционально, если fastTrim > 0): мягкая добелка фона (LUT1=0x80 VSL, LUT0=0x00 VSS)
+  lut[0]  = 0x68; lut[1]  = 0x55; lut[2]  = 0x00;
+  lut[10] = 0x68; lut[11] = 0x00; lut[12] = (fastTrim > 0) ? 0x80 : 0x00;
+  // Дублируем для LUT2 / LUT3
+  lut[20] = lut[0];  lut[21] = lut[1];  lut[22] = lut[2];
+  lut[30] = lut[10]; lut[31] = lut[11]; lut[32] = lut[12];
   // LUT4 (40..49, VCOM) = 0x00 (DCVCOM)
-  // Group 0 timing: 2 повтора встряски
-  lut[50] = fastShake; lut[51] = fastShake; lut[54] = 1;
-  // Group 1 timing: очистка
-  lut[55] = fastClear; lut[56] = fastClear;
-  // Group 2 timing: финальная запись
-  lut[60] = fastHold;  lut[61] = fastHold;
+
+  // Group 0 timing: A=fastShake, B=fastClear, C=fastClear, D=2 (пауза), RP=0
+  lut[50] = fastShake; lut[51] = fastClear; lut[52] = fastClear; lut[53] = 2; lut[54] = 0;
+  // Group 1 timing: A=fastHold, B=fastHold, C=0, D=0, RP=0
+  lut[55] = fastHold;  lut[56] = fastHold;  lut[57] = 0;         lut[58] = 0; lut[59] = 0;
+  // Group 2 timing: A=fastTrim (0 = пропуск группы)
+  lut[60] = fastTrim;  lut[61] = 0;         lut[62] = 0;         lut[63] = 0; lut[64] = 0;
+
   // Frame rate control (~50 Гц)
   lut[100] = 0x22; lut[101] = 0x22; lut[102] = 0x22; lut[103] = 0x22; lut[104] = 0x22;
   ssdCmd(0x32);
@@ -358,11 +373,13 @@ void loadSavedServerUrl() {
     String fm = prefs.getString("fast_mode", "hybrid");
     if (fm == "hybrid" || fm == "fast" || fm == "color") fastMode = fm;
     fastInvert = prefs.getBool("fast_inv", false);
-    fastShake = prefs.getUChar("fast_shake", 8);
-    fastClear = prefs.getUChar("fast_clear", 10);
-    fastHold = prefs.getUChar("fast_hold", 14);
-    Serial.printf("[NVS] Fast LUT: mode=%s inv=%d shake=%u clear=%u hold=%u\n",
-                  fastMode.c_str(), (int)fastInvert, fastShake, fastClear, fastHold);
+    fastShake = prefs.getUChar("f2_shake", 6);
+    fastClear = prefs.getUChar("f2_clear", 14);
+    fastHold = prefs.getUChar("f2_hold", 18);
+    fastTrim = prefs.getUChar("f2_trim", 0);
+    fastVsh = prefs.getUChar("f2_vsh", 0);
+    Serial.printf("[NVS] Split-Phase LUT v2: mode=%s inv=%d shake=%u clear=%u hold=%u trim=%u vsh=0x%02X\n",
+                  fastMode.c_str(), (int)fastInvert, fastShake, fastClear, fastHold, fastTrim, fastVsh);
 #endif
     prefs.end();
     if (saved.startsWith("http://") || saved.startsWith("https://")) {
@@ -708,6 +725,9 @@ void handleLocalStatus() {
   doc["fast_shake"] = fastShake;
   doc["fast_clear"] = fastClear;
   doc["fast_hold"] = fastHold;
+  doc["fast_trim"] = fastTrim;
+  doc["fast_vsh"] = fastVsh;
+  doc["lut_version"] = "split-v2";
 #endif
   doc["resolution"] = String(display.width()) + "x" + String(display.height());
   doc["server_url"] = activeServerUrl;
@@ -794,37 +814,56 @@ void handleLocalFastCfg() {
     fastHold = (uint8_t)v;
     changed = true;
   }
+  if (localServer.hasArg("trim")) {
+    long v = localServer.arg("trim").toInt();
+    if (v < 0) v = 0;
+    if (v > 20) v = 20;
+    fastTrim = (uint8_t)v;
+    changed = true;
+  }
+  if (localServer.hasArg("vsh")) {
+    long v = localServer.arg("vsh").toInt();
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    fastVsh = (uint8_t)v;
+    changed = true;
+  }
 
   if (changed && prefs.begin("trmnl", false)) {
     prefs.putString("fast_mode", fastMode);
     prefs.putBool("fast_inv", fastInvert);
-    prefs.putUChar("fast_shake", fastShake);
-    prefs.putUChar("fast_clear", fastClear);
-    prefs.putUChar("fast_hold", fastHold);
+    prefs.putUChar("f2_shake", fastShake);
+    prefs.putUChar("f2_clear", fastClear);
+    prefs.putUChar("f2_hold", fastHold);
+    prefs.putUChar("f2_trim", fastTrim);
+    prefs.putUChar("f2_vsh", fastVsh);
     prefs.end();
-    Serial.printf("[FAST_CFG] mode=%s inv=%d shake=%u clear=%u hold=%u\n",
-                  fastMode.c_str(), (int)fastInvert, fastShake, fastClear, fastHold);
+    Serial.printf("[FAST_CFG] mode=%s inv=%d shake=%u clear=%u hold=%u trim=%u vsh=0x%02X\n",
+                  fastMode.c_str(), (int)fastInvert, fastShake, fastClear, fastHold, fastTrim, fastVsh);
   }
 
   bool doRedraw = changed;
   if (localServer.hasArg("redraw")) {
     doRedraw = (localServer.arg("redraw").toInt() != 0);
   }
-  bool redrawn = false;
+  bool redrawQueued = false;
   if (doRedraw && bwReady && currentHash.length() > 0) {
-    drawFrameBuffer(fastMode == "color");
-    redrawn = true;
+    localRedrawRequested = true;
+    redrawQueued = true;
   }
 
   JsonDocument doc;
   doc["ok"] = true;
   doc["changed"] = changed;
-  doc["redrawn"] = redrawn;
+  doc["redraw_queued"] = redrawQueued;
+  doc["lut_version"] = "split-v2";
   doc["fast_mode"] = fastMode;
   doc["fast_invert"] = fastInvert;
   doc["fast_shake"] = fastShake;
   doc["fast_clear"] = fastClear;
   doc["fast_hold"] = fastHold;
+  doc["fast_trim"] = fastTrim;
+  doc["fast_vsh"] = fastVsh;
   doc["last_draw_ms"] = lastDrawMs;
   String out;
   serializeJson(doc, out);
@@ -862,6 +901,9 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println("\n=== TRMNL 7.5\" 3-Color E-Ink Client FW " FW_VERSION " ===");
+#if defined(PANEL_IS_3COLOR)
+  Serial.println("[LUT] Split-Phase v2 (clean white -> pure black, zero crosstalk)");
+#endif
 
   int bwOk = 0;
   for (uint8_t s = 0; s < STRIP_COUNT; s++) {
@@ -957,6 +999,16 @@ void loop() {
     }
     return;
   }
+
+#if defined(PANEL_IS_3COLOR)
+  if (localRedrawRequested) {
+    localRedrawRequested = false;
+    if (bwReady && currentHash.length() > 0) {
+      drawFrameBuffer(fastMode == "color");
+    }
+    return;
+  }
+#endif
 
   if (refreshRequested) {
     refreshRequested = false;

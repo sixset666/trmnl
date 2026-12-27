@@ -259,6 +259,47 @@ def pick_speech_bubble(
     return _pick_by_hash(_PHRASES_NIGHT, seed)
 
 
+def _split_sprite_3c(path: Path, size: tuple[int, int]) -> tuple[Image.Image, Image.Image] | None:
+    """Раскладывает RGB-спрайт на 2 маски mode='1' (0=чернила, 1=прозрачно): (bw_mask, red_mask)."""
+    if not path.exists():
+        return None
+    try:
+        im = Image.open(path).convert("RGB")
+        if im.size != size:
+            im = im.resize(size, Image.Resampling.LANCZOS)
+        w, h = im.size
+        bw = Image.new("1", (w, h), 1)
+        red = Image.new("1", (w, h), 1)
+        src = im.load()
+        bw_px = bw.load()
+        red_px = red.load()
+        for y in range(h):
+            for x in range(w):
+                r, g, b = src[x, y]
+                if r > 155 and g < 110 and b < 110:
+                    red_px[x, y] = 0
+                elif (r * 0.299 + g * 0.587 + b * 0.114) < 155:
+                    bw_px[x, y] = 0
+        return bw, red
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=64)
+def load_cat_sprite_3c(pose: str, size: tuple[int, int] = (136, 136)) -> tuple[Image.Image, Image.Image] | None:
+    """Загружает 3-цветный спрайт кота и возвращает маски (bw_mask, red_mask)."""
+    path = ASSETS_DIR / f"{pose}.png"
+    if not path.exists():
+        path = ASSETS_DIR / "cozy.png"
+    return _split_sprite_3c(path, size)
+
+
+@lru_cache(maxsize=8)
+def load_crown_sprite_3c(size: tuple[int, int] = (40, 26)) -> tuple[Image.Image, Image.Image] | None:
+    """Загружает 3-цветную корону босса (красная с чёрным контуром)."""
+    return _split_sprite_3c(ASSETS_DIR / "crown.png", size)
+
+
 @lru_cache(maxsize=64)
 def load_cat_sprite(pose: str, size: tuple[int, int] = (124, 124), threshold: int = 165) -> Image.Image | None:
     """Загружает монохромный спрайт кота и переводит его в чёткий 1-bit ('1')."""

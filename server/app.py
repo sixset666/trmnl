@@ -16,6 +16,8 @@ import requests
 from .config import (
     APP_VERSION,
     BASE_DIR,
+    CLOCK_REFRESH_MINUTES,
+    COLOR_PLANES,
     DEFAULT_PORT,
     DEVICE_POLL_INTERVAL_MS,
     DEVICE_PUSH_TIMEOUT_SECONDS,
@@ -23,6 +25,7 @@ from .config import (
     HOTKEY_LIST,
     MODE_LABELS,
     MODES,
+    PLANE_BYTES,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     detect_lan_ip,
@@ -236,6 +239,8 @@ class TRMNLService:
             "refresh_mode": frame.refresh_mode,
             "rendered_at": frame.rendered_at,
             "frame_bytes": FRAME_BYTES,
+            "plane_bytes": PLANE_BYTES,
+            "color_planes": COLOR_PLANES,
             "screen": {"width": SCREEN_WIDTH, "height": SCREEN_HEIGHT},
             "todos": [t for t in (snap.get("todos") or []) if not t.get("deleted")],
             "todo_lists": [x for x in (snap.get("todo_lists") or []) if not x.get("deleted")],
@@ -274,7 +279,9 @@ class TRMNLService:
             try:
                 now_ts = time.time()
                 mode = self.storage.get_active_mode()
-                minute_key = datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M")
+                dt_now = datetime.fromtimestamp(now_ts)
+                # Бережный 5-минутный бакет для фоновых часов (3-цветный E-Ink обновляется ~20-25с)
+                clock_bucket = f"{dt_now.strftime('%Y-%m-%d %H')}:{dt_now.minute // CLOCK_REFRESH_MINUTES}"
 
                 focus_transition = self.storage.advance_focus_if_needed(now_ts)
                 if focus_transition == "to_break":
@@ -327,8 +334,8 @@ class TRMNLService:
                         self.storage.set_mode(prev, force_full=True, keep_previous=False)
                         frame = self.rebuild_frame(force_full=True, notify=True, push=True)
                         self.log("SERVER", "TIMER", "/api/mode", 200, f"Автовозврат экрана Агент → {prev} ({frame.frame_hash})")
-                    elif minute_key != self._last_minute_key:
-                        self._last_minute_key = minute_key
+                    elif clock_bucket != self._last_minute_key:
+                        self._last_minute_key = clock_bucket
                         self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
                 elif mode == "focus":
                     self._last_totp_bucket = -1
@@ -336,22 +343,22 @@ class TRMNLService:
                     focus = self.storage.get_focus()
                     if focus.get("active"):
                         rem = int(focus.get("remaining_sec") or 0)
-                        bucket_15 = rem // 15
                         bucket_30 = rem // 30
-                        if bucket_15 != self._last_focus_bucket:
-                            self._last_focus_bucket = bucket_15
-                            do_push = bucket_30 != self._last_focus_push_bucket
+                        bucket_60 = rem // 60
+                        if bucket_30 != self._last_focus_bucket:
+                            self._last_focus_bucket = bucket_30
+                            do_push = bucket_60 != self._last_focus_push_bucket
                             if do_push:
-                                self._last_focus_push_bucket = bucket_30
+                                self._last_focus_push_bucket = bucket_60
                             self.rebuild_frame(refresh_mode="partial", notify=True, push=do_push)
-                    elif minute_key != self._last_minute_key:
-                        self._last_minute_key = minute_key
+                    elif clock_bucket != self._last_minute_key:
+                        self._last_minute_key = clock_bucket
                         self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
                 else:
                     self._last_totp_bucket = -1
                     self._last_auto_hide_tick = -1
-                    if minute_key != self._last_minute_key:
-                        self._last_minute_key = minute_key
+                    if clock_bucket != self._last_minute_key:
+                        self._last_minute_key = clock_bucket
                         self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
             except Exception as exc:  # noqa: BLE001
                 print(f"[BG] Ошибка фонового цикла: {exc}")
@@ -820,6 +827,10 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
                 "mode": frame.mode,
                 "refresh_mode": frame.refresh_mode,
                 "frame_bytes": len(frame.raw_bin_bytes),
+                "plane_bytes": PLANE_BYTES,
+                "color_planes": COLOR_PLANES,
+                "screen_width": SCREEN_WIDTH,
+                "screen_height": SCREEN_HEIGHT,
                 "frame_url": "/api/device/frame.bin",
                 "poll_interval_ms": DEVICE_POLL_INTERVAL_MS,
                 "server_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -847,6 +858,9 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
                 "X-Refresh-Mode": frame.refresh_mode,
                 "X-Active-Mode": frame.mode,
                 "X-Rendered-At": frame.rendered_at,
+                "X-Screen-Width": str(SCREEN_WIDTH),
+                "X-Screen-Height": str(SCREEN_HEIGHT),
+                "X-Color-Planes": str(COLOR_PLANES),
             },
         )
 

@@ -8,10 +8,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 STATE_FILE = DATA_DIR / "state.json"
 
-# Параметры дисплея Waveshare 7.5" V2 (ч/б, 1 бит на пиксель)
-SCREEN_WIDTH = 800
-SCREEN_HEIGHT = 480
-FRAME_BYTES = (SCREEN_WIDTH * SCREEN_HEIGHT) // 8  # 48000 байт
+# Параметры дисплея HINK-E075A07-A0 / GDEH075Z90 (880x528, 3-color: чёрный/белый/красный)
+SCREEN_WIDTH = 880
+SCREEN_HEIGHT = 528
+PLANE_BYTES = (SCREEN_WIDTH * SCREEN_HEIGHT) // 8  # 58 080 байт на слой
+COLOR_PLANES = 2                                   # 1-й слой: чёрный, 2-й слой: красный
+FRAME_BYTES = PLANE_BYTES * COLOR_PLANES           # 116 160 байт
 
 # Параметры HTTP-сервера и UDP-автообнаружения в локальной сети
 DEFAULT_HOST = "0.0.0.0"
@@ -34,8 +36,9 @@ MODE_LABELS = {
 
 # Интервалы обновления
 WEATHER_CACHE_SECONDS = 900  # 15 минут
-DEVICE_ONLINE_TIMEOUT_SECONDS = 25
-DEVICE_POLL_INTERVAL_MS = 2000
+CLOCK_REFRESH_MINUTES = 5    # бережное фоновое обновление часов для 3-color E-Ink
+DEVICE_ONLINE_TIMEOUT_SECONDS = 45
+DEVICE_POLL_INTERVAL_MS = 3000
 DEVICE_PUSH_TIMEOUT_SECONDS = 1.5
 MAX_LOGS = 60
 
@@ -57,9 +60,15 @@ FONTS_DIR = Path(r"C:\Windows\Fonts")
 
 FONT_CANDIDATES = {
     "regular": [
+        FONTS_DIR / "seguisb.ttf",
+        FONTS_DIR / "segoeuib.ttf",
         FONTS_DIR / "segoeui.ttf",
-        FONTS_DIR / "arial.ttf",
-        FONTS_DIR / "tahoma.ttf",
+        FONTS_DIR / "arialbd.ttf",
+    ],
+    "semibold": [
+        FONTS_DIR / "seguisb.ttf",
+        FONTS_DIR / "segoeuib.ttf",
+        FONTS_DIR / "arialbd.ttf",
     ],
     "bold": [
         FONTS_DIR / "segoeuib.ttf",
@@ -67,15 +76,14 @@ FONT_CANDIDATES = {
         FONTS_DIR / "tahomabd.ttf",
     ],
     "light": [
-        FONTS_DIR / "segoeuisl.ttf",
-        FONTS_DIR / "segoeuil.ttf",
+        FONTS_DIR / "seguisb.ttf",
         FONTS_DIR / "segoeui.ttf",
         FONTS_DIR / "arial.ttf",
     ],
     "mono": [
+        FONTS_DIR / "consolab.ttf",
         FONTS_DIR / "CascadiaMono.ttf",
-        FONTS_DIR / "consola.ttf",
-        FONTS_DIR / "arial.ttf",
+        FONTS_DIR / "arialbd.ttf",
     ],
     "mono_bold": [
         FONTS_DIR / "consolab.ttf",

@@ -42,12 +42,12 @@ def _wrap_eink(body: str, viewbox: str = "0 0 256 256") -> str:
 
 def _eink_base_suit() -> str:
     return """
-    <!-- Пиджак и галстук -->
+    <!-- Пиджак и фирменный КРАСНЫЙ галстук -->
     <path d="M36 258 C40 202, 74 182, 128 182 C182 182, 216 202, 220 258 Z"
           fill="#000000" stroke="#000000" stroke-width="6" stroke-linejoin="round"/>
-    <path d="M98 183 L128 246 L158 183 Z" fill="#FFFFFF" stroke="#000000" stroke-width="5" stroke-linejoin="round"/>
-    <path d="M117 198 L139 198 L135 213 L121 213 Z" fill="#000000"/>
-    <path d="M121 213 L135 213 L143 258 L113 258 Z" fill="#000000"/>
+    <path d="M96 183 L128 248 L160 183 Z" fill="#FFFFFF" stroke="#000000" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M115 196 L141 196 L136 213 L120 213 Z" fill="#D92027" stroke="#000000" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M120 213 L136 213 L145 258 L111 258 Z" fill="#D92027" stroke="#000000" stroke-width="4" stroke-linejoin="round"/>
     <!-- Белые лацканы-линии -->
     <path d="M84 187 L68 222 L102 252" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M172 187 L188 222 L154 252" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -133,17 +133,17 @@ EINK_SVGS: dict[str, str] = {
         """
         + _eink_muzzle("strict")
         + """
-        <!-- Секундомер / дедлайн сбоку вместо двусмысленной лапы -->
+        <!-- Секундомер / дедлайн сбоку (красные стрелки) -->
         <g transform="translate(178 154)">
           <rect x="20" y="0" width="20" height="8" rx="3" fill="#000000"/>
           <circle cx="30" cy="36" r="26" fill="#FFFFFF" stroke="#000000" stroke-width="7"/>
-          <circle cx="30" cy="36" r="3.5" fill="#000000"/>
-          <line x1="30" y1="36" x2="30" y2="20" stroke="#000000" stroke-width="6" stroke-linecap="round"/>
-          <line x1="30" y1="36" x2="43" y2="41" stroke="#000000" stroke-width="5.5" stroke-linecap="round"/>
+          <circle cx="30" cy="36" r="4" fill="#D92027"/>
+          <line x1="30" y1="36" x2="30" y2="19" stroke="#D92027" stroke-width="6.5" stroke-linecap="round"/>
+          <line x1="30" y1="36" x2="43" y2="41" stroke="#D92027" stroke-width="5.5" stroke-linecap="round"/>
         </g>
-        <!-- Знак восклицания в углу -->
+        <!-- Красный знак восклицания в углу -->
         <g transform="translate(22 24)">
-          <rect x="0" y="0" width="38" height="48" rx="8" fill="#000000"/>
+          <rect x="0" y="0" width="38" height="48" rx="8" fill="#D92027" stroke="#000000" stroke-width="4"/>
           <rect x="15" y="9" width="8" height="20" rx="4" fill="#FFFFFF"/>
           <circle cx="19" cy="38" r="4.5" fill="#FFFFFF"/>
         </g>
@@ -165,8 +165,8 @@ EINK_SVGS: dict[str, str] = {
           <!-- Тело кружки -->
           <rect x="4" y="4" width="54" height="62" rx="9" fill="#FFFFFF" stroke="#000000" stroke-width="7"/>
           <rect x="10" y="10" width="42" height="10" fill="#000000"/>
-          <!-- Кофейное зерно / значок -->
-          <path d="M22 36 Q31 28 40 36 Q31 48 22 36 Z" fill="#000000"/>
+          <!-- Красный акцент на кружке -->
+          <path d="M22 36 Q31 27 40 36 Q31 49 22 36 Z" fill="#D92027"/>
           <!-- Лапа обхватывает -->
           <ellipse cx="4" cy="40" rx="14" ry="18" fill="#FFFFFF" stroke="#000000" stroke-width="7"/>
         </g>
@@ -178,9 +178,9 @@ EINK_SVGS: dict[str, str] = {
         + _eink_sunglasses(4)
         + _eink_muzzle("chill", 4)
         + """
-        <!-- Палец вверх / галочка одобрения -->
+        <!-- Красный бейдж одобрения с белой галочкой -->
         <g transform="translate(182 146)">
-          <circle cx="30" cy="30" r="28" fill="#000000"/>
+          <circle cx="30" cy="30" r="28" fill="#D92027" stroke="#000000" stroke-width="4"/>
           <path d="M16 31 L26 42 L45 19" fill="none" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
         </g>
         <!-- Zzz -->
@@ -276,26 +276,26 @@ EINK_SVGS: dict[str, str] = {
               fill="#000000" stroke="#000000" stroke-width="6" stroke-linejoin="round"/>
         <!-- Меховой козырёк -->
         <rect x="44" y="84" width="168" height="30" rx="14" fill="#FFFFFF" stroke="#000000" stroke-width="7"/>
-        <!-- Кокарда-звёздочка -->
-        <polygon points="128,89 131,96 139,96 133,101 135,108 128,104 121,108 123,101 117,96 125,96" fill="#000000"/>
+        <!-- Красная звёздочка на козырьке -->
+        <polygon points="128,89 131,96 139,96 133,101 135,108 128,104 121,108 123,101 117,96 125,96" fill="#D92027"/>
         <!-- Уши шапки -->
         <rect x="24" y="102" width="32" height="72" rx="14" fill="#000000" stroke="#000000" stroke-width="5"/>
         <rect x="200" y="102" width="32" height="72" rx="14" fill="#000000" stroke="#000000" stroke-width="5"/>
         <rect x="30" y="112" width="20" height="52" rx="9" fill="#FFFFFF"/>
         <rect x="206" y="112" width="20" height="52" rx="9" fill="#FFFFFF"/>
-        <!-- Тёплый полосатый шарф -->
+        <!-- Тёплый полосатый шарф с красными полосами -->
         <rect x="52" y="188" width="152" height="32" rx="14" fill="#FFFFFF" stroke="#000000" stroke-width="7"/>
-        <rect x="78" y="191" width="14" height="26" fill="#000000"/>
-        <rect x="116" y="191" width="14" height="26" fill="#000000"/>
-        <rect x="154" y="191" width="14" height="26" fill="#000000"/>
+        <rect x="78" y="191" width="15" height="26" fill="#D92027"/>
+        <rect x="116" y="191" width="15" height="26" fill="#D92027"/>
+        <rect x="154" y="191" width="15" height="26" fill="#D92027"/>
         <rect x="158" y="216" width="30" height="42" rx="8" fill="#FFFFFF" stroke="#000000" stroke-width="7"/>
-        <rect x="161" y="232" width="24" height="9" fill="#000000"/>
+        <rect x="161" y="232" width="24" height="10" fill="#D92027"/>
         """
     ),
     "sunny": _wrap_eink(
         """
-        <!-- Солнечные лучи на фоне -->
-        <g stroke="#000000" stroke-width="7" stroke-linecap="round">
+        <!-- Красные солнечные лучи на фоне -->
+        <g stroke="#D92027" stroke-width="7.5" stroke-linecap="round">
           <line x1="128" y1="8" x2="128" y2="34"/>
           <line x1="48" y1="24" x2="66" y2="44"/>
           <line x1="208" y1="24" x2="190" y2="44"/>
@@ -311,7 +311,7 @@ EINK_SVGS: dict[str, str] = {
         + _eink_muzzle("chill", 6)
         + """
         <!-- Искорка крутизны -->
-        <path d="M224 38 L229 52 L243 57 L229 62 L224 76 L219 62 L205 57 L219 52 Z" fill="#000000"/>
+        <path d="M224 38 L229 52 L243 57 L229 62 L224 76 L219 62 L205 57 L219 52 Z" fill="#D92027"/>
         """
     ),
 }
@@ -319,11 +319,11 @@ EINK_SVGS: dict[str, str] = {
 EINK_CROWN_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 64" width="96" height="64">
   <rect width="96" height="64" fill="#FFFFFF"/>
   <path d="M12 52 L8 18 L30 34 L48 10 L66 34 L88 18 L84 52 Z"
-        fill="#000000" stroke="#000000" stroke-width="5" stroke-linejoin="round"/>
+        fill="#D92027" stroke="#000000" stroke-width="5" stroke-linejoin="round"/>
   <rect x="12" y="46" width="72" height="10" rx="3" fill="#FFFFFF" stroke="#000000" stroke-width="4"/>
-  <circle cx="8" cy="14" r="5" fill="#000000"/>
-  <circle cx="48" cy="8" r="6" fill="#000000"/>
-  <circle cx="88" cy="14" r="5" fill="#000000"/>
+  <circle cx="8" cy="14" r="5" fill="#D92027" stroke="#000000" stroke-width="2.5"/>
+  <circle cx="48" cy="8" r="6" fill="#D92027" stroke="#000000" stroke-width="2.5"/>
+  <circle cx="88" cy="14" r="5" fill="#D92027" stroke="#000000" stroke-width="2.5"/>
 </svg>"""
 
 
@@ -444,12 +444,29 @@ UI_SVGS: dict[str, str] = {
 }
 
 
-def render_svg(svg_text: str, out_path: Path, width: int, height: int, *, grayscale: bool = False) -> Image.Image:
+def _quantize_3c(im: Image.Image) -> Image.Image:
+    """Строгая квантизация в 3 цвета E-Ink (белый / чёрный / красный)."""
+    rgb = im.convert("RGB")
+    px = rgb.load()
+    w, h = rgb.size
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y]
+            if r > 155 and g < 110 and b < 110:
+                px[x, y] = (217, 32, 39)
+            elif (r * 0.299 + g * 0.587 + b * 0.114) < 155:
+                px[x, y] = (0, 0, 0)
+            else:
+                px[x, y] = (255, 255, 255)
+    return rgb
+
+
+def render_svg(svg_text: str, out_path: Path, width: int, height: int, *, tricolor: bool = False) -> Image.Image:
     renderer = QSvgRenderer(QByteArray(svg_text.encode("utf-8")))
     if not renderer.isValid():
         raise RuntimeError(f"Invalid SVG: {out_path.name}")
     qimg = QImage(width, height, QImage.Format.Format_ARGB32)
-    qimg.fill(QColor(255, 255, 255, 255) if grayscale else QColor(0, 0, 0, 0))
+    qimg.fill(QColor(255, 255, 255, 255) if tricolor else QColor(0, 0, 0, 0))
     painter = QPainter(qimg)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -457,62 +474,44 @@ def render_svg(svg_text: str, out_path: Path, width: int, height: int, *, graysc
     painter.end()
     qimg.save(str(out_path), "PNG")
     im = Image.open(out_path)
-    if grayscale:
-        gray = im.convert("L")
-        gray.save(out_path, "PNG", optimize=True)
-        return gray
+    if tricolor:
+        quant = _quantize_3c(im)
+        quant.save(out_path, "PNG", optimize=True)
+        return quant
     rgba = im.convert("RGBA")
     rgba.save(out_path, "PNG", optimize=True)
     return rgba
 
 
 def build_preview(eink_imgs: dict[str, Image.Image], crown_img: Image.Image, ui_imgs: dict[str, Image.Image]) -> Path:
-    W, H = 1360, 820
+    W, H = 980, 500
     sheet = Image.new("RGB", (W, H), (242, 244, 247))
     d = ImageDraw.Draw(sheet)
     try:
-        f_head = ImageFont.truetype(r"C:\Windows\Fonts\segoeuib.ttf", 26)
+        f_head = ImageFont.truetype(r"C:\Windows\Fonts\segoeuib.ttf", 24)
         f_lbl = ImageFont.truetype(r"C:\Windows\Fonts\consolab.ttf", 14)
     except OSError:
         f_head = f_lbl = ImageFont.load_default()
 
-    d.text((28, 18), "1-bit E-Ink спрайты кота (128x128)", fill=(20, 24, 30), font=f_head)
+    d.text((24, 16), "3-color E-Ink спрайты кота (Ч/Б/Красный, 136x136)", fill=(20, 24, 30), font=f_head)
 
     order = ["cozy", "strict", "coffee", "chill", "focus", "umbrella", "winter", "sunny"]
     for idx, name in enumerate(order):
         col = idx % 4
         row = idx // 4
-        x = 28 + col * 184
-        y = 66 + row * 188
-        d.rounded_rectangle([x, y, x + 166, y + 172], radius=10, fill=(255, 255, 255), outline=(190, 198, 210), width=2)
-        bw = eink_imgs[name].resize((128, 128), Image.Resampling.LANCZOS).point(lambda p: 255 if p >= 165 else 0, mode="1")
-        sheet.paste(bw.convert("RGB"), (x + 19, y + 10))
-        d.text((x + 19, y + 146), name, fill=(30, 35, 42), font=f_lbl)
+        x = 24 + col * 184
+        y = 64 + row * 204
+        d.rounded_rectangle([x, y, x + 168, y + 184], radius=10, fill=(255, 255, 255), outline=(190, 198, 210), width=2)
+        thumb = _quantize_3c(eink_imgs[name].resize((136, 136), Image.Resampling.LANCZOS))
+        sheet.paste(thumb, (x + 16, y + 12))
+        d.text((x + 16, y + 156), name, fill=(30, 35, 42), font=f_lbl)
 
-    # Корона + цветные UI-иллюстрации справа
-    d.text((796, 18), "Корона и цветные UI-иллюстрации", fill=(20, 24, 30), font=f_head)
-    d.rounded_rectangle([796, 66, 976, 200], radius=10, fill=(255, 255, 255), outline=(190, 198, 210), width=2)
-    cbw = crown_img.resize((96, 64), Image.Resampling.LANCZOS).point(lambda p: 255 if p >= 165 else 0, mode="1")
-    sheet.paste(cbw.convert("RGB"), (836, 94))
-    d.text((820, 172), "crown (1-bit)", fill=(30, 35, 42), font=f_lbl)
+    d.rounded_rectangle([768, 64, 956, 216], radius=10, fill=(255, 255, 255), outline=(190, 198, 210), width=2)
+    cbw = _quantize_3c(crown_img.resize((96, 64), Image.Resampling.LANCZOS))
+    sheet.paste(cbw, (814, 96))
+    d.text((810, 182), "crown (3-color)", fill=(30, 35, 42), font=f_lbl)
 
-    ui_y = 226
-    for name, im in ui_imgs.items():
-        d.rounded_rectangle([796, ui_y, 1320, ui_y + 176], radius=10, fill=(255, 255, 255), outline=(190, 198, 210), width=2)
-        thumb = im.resize((148, 148), Image.Resampling.LANCZOS)
-        sheet.paste(thumb, (818, ui_y + 14), thumb)
-        d.text((990, ui_y + 76), f"app/ui/cat/{name}.png", fill=(30, 35, 42), font=f_lbl)
-        ui_y += 190
-
-    # Имитация тёмного фона для UI-спрайтов (внизу слева)
-    d.text((28, 466), "Тест цветных спрайтов на тёмной теме (#1C1F24)", fill=(20, 24, 30), font=f_head)
-    d.rounded_rectangle([28, 512, 748, 766], radius=14, fill=(28, 31, 36))
-    for i, name in enumerate(["chill", "search", "focus"]):
-        thumb = ui_imgs[name].resize((180, 180), Image.Resampling.LANCZOS)
-        sheet.paste(thumb, (66 + i * 224, 536), thumb)
-        d.text((126 + i * 224, 728), name, fill=(220, 226, 234), font=f_lbl)
-
-    out = SCRATCH_DIR / "mascot_sprites_preview.png"
+    out = SCRATCH_DIR / "mascot_sprites_3c_preview.png"
     sheet.save(out, "PNG", optimize=True)
     return out
 
@@ -521,21 +520,21 @@ def main() -> None:
     _app = QGuiApplication.instance() or QGuiApplication(sys.argv)
     eink_imgs: dict[str, Image.Image] = {}
     for name, svg in EINK_SVGS.items():
-        im = render_svg(svg, EINK_DIR / f"{name}.png", 256, 256, grayscale=True)
+        im = render_svg(svg, EINK_DIR / f"{name}.png", 256, 256, tricolor=True)
         eink_imgs[name] = im
-        print(f"[E-Ink] {name}.png")
+        print(f"[E-Ink 3C] {name}.png")
 
-    crown_img = render_svg(EINK_CROWN_SVG, EINK_DIR / "crown.png", 96, 64, grayscale=True)
-    print("[E-Ink] crown.png")
+    crown_img = render_svg(EINK_CROWN_SVG, EINK_DIR / "crown.png", 96, 64, tricolor=True)
+    print("[E-Ink 3C] crown.png")
 
     ui_imgs: dict[str, Image.Image] = {}
     for name, svg in UI_SVGS.items():
-        im = render_svg(svg, UI_DIR / f"{name}.png", 256, 256, grayscale=False)
+        im = render_svg(svg, UI_DIR / f"{name}.png", 256, 256, tricolor=False)
         ui_imgs[name] = im
-        print(f"[UI]    {name}.png")
+        print(f"[UI]       {name}.png")
 
     preview = build_preview(eink_imgs, crown_img, ui_imgs)
-    print(f"[Preview] {preview}")
+    print(f"[Preview]  {preview}")
 
 
 if __name__ == "__main__":

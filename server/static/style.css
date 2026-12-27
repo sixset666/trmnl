@@ -267,18 +267,18 @@ code {
     0 18px 40px rgba(0, 0, 0, 0.12),
     inset 0 1px 0 rgba(255, 255, 255, 0.9);
   width: 100%;
-  max-width: 846px;
+  max-width: 926px;
 }
 
 .bezel-wrapper.exact-size .eink-bezel {
-  width: 846px;
+  width: 926px;
   flex-shrink: 0;
 }
 
 .eink-viewport {
   position: relative;
   width: 100%;
-  aspect-ratio: 800 / 480;
+  aspect-ratio: 880 / 528;
   background: #f2f1eb;
   border: 3px solid #2b2e33;
   border-radius: 4px;
@@ -287,8 +287,8 @@ code {
 }
 
 .bezel-wrapper.exact-size .eink-viewport {
-  width: 800px;
-  height: 480px;
+  width: 880px;
+  height: 528px;
 }
 
 .eink-viewport img {

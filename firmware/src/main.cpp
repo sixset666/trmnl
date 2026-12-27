@@ -1,22 +1,11 @@
 /*
- * TRMNL 7.5" E-Ink — тонкий клиент для Waveshare e-Paper ESP32 Driver Board.
+ * TRMNL 7.5" 3-Color E-Ink (FW 1.2.0) — тонкий клиент для
+ * Waveshare e-Paper ESP32 Driver Board Rev 3 + HINK-E075A07-A0 (880x528, Ч/Б/Красный, SSD1677).
  *
- * Архитектура:
- * - Постоянное питание от USB (быстрый отклик ~1-2 сек на хоткеи с ПК).
- * - Автопоиск сервера TRMNL в локальной сети по UDP broadcast (порт 41890)
- *   с сохранением найденного адреса в NVS (Preferences).
- * - Прошивка по воздуху (ArduinoOTA) — обновление по Wi-Fi без разборки корпуса.
- * - Двусторонний HTTP-обмен:
- *     ESP32 -> Server: POST /api/device/heartbeat (телеметрия, last_hash)
- *     ESP32 -> Server: GET  /api/device/frame.bin (сырой 1-bit кадр 48 000 байт)
- *     ESP32 -> Server: POST /api/device/event     (события кнопок/ошибок/старта)
- *     Server -> ESP32: POST http://<ESP32_IP>/refresh  (мгновенный триггер обновления)
- *     Server -> ESP32: POST http://<ESP32_IP>/discover (перепоиск сервера по UDP)
- *     Server -> ESP32: GET  http://<ESP32_IP>/status   (телеметрия)
- *
- * Формат байтов frame.bin:
- *   Сервер уже инвертирует биты (1 = чёрный, 0 = белый) специально под
- *   display.drawBitmap(0, 0, frameBuffer, 800, 480, GxEPD_BLACK, GxEPD_WHITE).
+ * Формат /api/device/frame.bin:
+ *   - 2-слойный 3-color (116 160 байт): [BW_plane 58 080 B][RED_plane 58 080 B]
+ *   - Совместимость с 1-слойным ч/б (58 080 B): только [BW_plane]
+ *   Сервер уже инвертирует биты (1 = чернила, 0 = белый) под GxEPD2::drawBitmap().
  */
 
 #include <Arduino.h>
@@ -36,10 +25,14 @@
   #include <ArduinoOTA.h>
 #endif
 
+// На случай сборки со старым config.h без PLANE_BYTES
+#ifndef PLANE_BYTES
+  #define PLANE_BYTES ((SCREEN_WIDTH * SCREEN_HEIGHT) / 8)
+#endif
+
 // Выбор драйвера 7.5" дисплея
 #if defined(PANEL_HINK_E075A07)
   // HINK-E075A07-A0 / GDEH075Z90 (880x528, Ч/Б/Красный, SSD1677)
-  // Постраничный буфер HEIGHT / 8 = 66 строк x 2 слоя (~14.5 КБ в .dram0.bss)
   GxEPD2_3C<GxEPD2_750c_Z90, GxEPD2_750c_Z90::HEIGHT / 8> display(
       GxEPD2_750c_Z90(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
   #define PANEL_IS_3COLOR 1
@@ -57,8 +50,10 @@
 // Выделенная шина HSPI для Waveshare e-Paper ESP32 Driver Board (SCK=13, MOSI=14, CS=15)
 static SPIClass epdSpi(HSPI);
 
-// Динамический буфер под один кадр 800x480 1-bit (48 000 байт в heap вместо .dram0.bss)
-static uint8_t *frameBuffer = nullptr;
+// Два отдельных буфера слоёв в heap (чёрный + красный) для меньшей фрагментации RAM
+static uint8_t *bwBuffer = nullptr;
+static uint8_t *redBuffer = nullptr;
+static bool hasRedPlane = false;
 
 WebServer localServer(DEVICE_HTTP_PORT);
 Preferences prefs;
@@ -87,7 +82,7 @@ void showStatusScreen(const String &title, const String &line1, const String &li
     display.setCursor(40, 120);
     display.print(title);
 
-    display.drawLine(40, 165, 760, 165, GxEPD_BLACK);
+    display.drawLine(40, 165, display.width() - 40, 165, GxEPD_BLACK);
 
     display.setTextSize(2);
     display.setCursor(40, 195);
@@ -98,18 +93,25 @@ void showStatusScreen(const String &title, const String &line1, const String &li
     }
 
     display.setTextSize(1);
-    display.setCursor(40, 440);
+    display.setCursor(40, display.height() - 36);
     display.print("TRMNL 7.5 E-Ink FW " FW_VERSION " | Server: " + activeServerUrl);
   } while (display.nextPage());
 }
 
 void drawFrameBuffer(bool useFullRefresh) {
-  if (!frameBuffer) {
-    Serial.println("[EPD] frameBuffer не выделен!");
+  if (!bwBuffer) {
+    Serial.println("[EPD] bwBuffer не выделен!");
     return;
   }
+
+  const int16_t w = SCREEN_WIDTH;
+  const int16_t h = SCREEN_HEIGHT;
+  int16_t ox = (display.width() - w) / 2;
+  int16_t oy = (display.height() - h) / 2;
+  if (ox < 0) ox = 0;
+  if (oy < 0) oy = 0;
+
 #if defined(PANEL_IS_3COLOR)
-  // 3-цветные панели (SSD1677 / Z90) требуют полного обновления
   (void)useFullRefresh;
   display.setFullWindow();
   partialCount = 0;
@@ -118,25 +120,32 @@ void drawFrameBuffer(bool useFullRefresh) {
     display.setFullWindow();
     partialCount = 0;
   } else {
-    display.setPartialWindow(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+    display.setPartialWindow(0, 0, display.width(), display.height());
     partialCount++;
   }
 #endif
 
-  int16_t ox = (display.width() - SCREEN_WIDTH) / 2;
-  int16_t oy = (display.height() - SCREEN_HEIGHT) / 2;
-  if (ox < 0) ox = 0;
-  if (oy < 0) oy = 0;
-
   display.firstPage();
   do {
     display.fillScreen(GxEPD_WHITE);
-    // Сервер присылает уже инвертированные биты: 1=чёрный, 0=белый
-    display.drawBitmap(ox, oy, frameBuffer, SCREEN_WIDTH, SCREEN_HEIGHT, GxEPD_BLACK, GxEPD_WHITE);
-    if (ox >= 2 && oy >= 2) {
-      display.drawRect(ox - 2, oy - 2, SCREEN_WIDTH + 4, SCREEN_HEIGHT + 4, GxEPD_BLACK);
+    // 1-й слой: чёрные чернила (1=чёрный, 0=прозрачно)
+    display.drawBitmap(ox, oy, bwBuffer, w, h, GxEPD_BLACK);
+#if defined(PANEL_IS_3COLOR)
+    // 2-й слой: красные чернила (1=красный, 0=прозрачно)
+    if (hasRedPlane && redBuffer) {
+      display.drawBitmap(ox, oy, redBuffer, w, h, GxEPD_RED);
     }
+#endif
   } while (display.nextPage());
+
+#if defined(PANEL_IS_3COLOR)
+  // Даём 3-цветному контроллеру SSD1677 спокойно завершить установку пигмента
+  uint32_t waitStart = millis();
+  while (digitalRead(EPD_BUSY) == HIGH && (millis() - waitStart) < 12000) {
+    delay(50);
+  }
+  display.powerOff();
+#endif
 }
 
 // -------------------- NVS и UDP-автопоиск сервера --------------------
@@ -242,9 +251,6 @@ void setupOTA() {
   ArduinoOTA.onStart([]() {
     otaInProgress = true;
     Serial.println("[OTA] Начинаю обновление прошивки...");
-    showStatusScreen("OTA Update...",
-                     String("Host: ") + OTA_HOSTNAME + ".local",
-                     "Do not unplug power!");
   });
 
   ArduinoOTA.onEnd([]() {
@@ -293,10 +299,28 @@ void sendDeviceEvent(const String &eventName, const String &value) {
   http.end();
 }
 
+static size_t readExactInto(HTTPClient &http, WiFiClient *stream, uint8_t *dst, size_t count) {
+  size_t totalRead = 0;
+  uint32_t startMs = millis();
+  while (totalRead < count && (millis() - startMs) < HTTP_TIMEOUT_MS) {
+    size_t avail = stream->available();
+    if (avail > 0) {
+      size_t toRead = min(avail, count - totalRead);
+      int r = stream->readBytes(dst + totalRead, toRead);
+      if (r > 0) totalRead += r;
+    } else if (!http.connected()) {
+      break;
+    } else {
+      delay(2);
+    }
+  }
+  return totalRead;
+}
+
 bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMode) {
   if (WiFi.status() != WL_CONNECTED) return false;
-  if (!frameBuffer) {
-    Serial.println("[MEM] frameBuffer не выделен!");
+  if (!bwBuffer) {
+    Serial.println("[MEM] bwBuffer не выделен!");
     return false;
   }
 
@@ -308,8 +332,8 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
     return false;
   }
 
-  const char *headerKeys[] = {"X-Frame-Hash", "X-Refresh-Mode", "X-Active-Mode"};
-  http.collectHeaders(headerKeys, 3);
+  const char *headerKeys[] = {"X-Frame-Hash", "X-Refresh-Mode", "X-Active-Mode", "X-Color-Planes"};
+  http.collectHeaders(headerKeys, 4);
 
   int code = http.GET();
   if (code != HTTP_CODE_OK) {
@@ -319,26 +343,35 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
   }
 
   int contentLength = http.getSize();
-  if (contentLength > 0 && contentLength != FRAME_BYTES) {
-    Serial.printf("[HTTP] Неверный размер кадра: %d (ожидалось %d)\n", contentLength, FRAME_BYTES);
+  String hdrPlanes = http.header("X-Color-Planes");
+  bool expectTwoPlanes = (hdrPlanes == "2") || (contentLength == (int)(PLANE_BYTES * 2));
+
+  if (contentLength > 0 && contentLength != (int)PLANE_BYTES && contentLength != (int)(PLANE_BYTES * 2)) {
+    Serial.printf("[HTTP] Неверный размер кадра: %d (ожидалось %d или %d)\n",
+                  contentLength, (int)PLANE_BYTES, (int)(PLANE_BYTES * 2));
     http.end();
     return false;
   }
 
   WiFiClient *stream = http.getStreamPtr();
-  size_t totalRead = 0;
-  uint32_t startMs = millis();
+  size_t bwRead = readExactInto(http, stream, bwBuffer, PLANE_BYTES);
+  size_t redRead = 0;
+  hasRedPlane = false;
 
-  while (totalRead < FRAME_BYTES && (millis() - startMs) < HTTP_TIMEOUT_MS) {
-    size_t avail = stream->available();
-    if (avail > 0) {
-      size_t toRead = min(avail, (size_t)(FRAME_BYTES - totalRead));
-      int r = stream->readBytes(frameBuffer + totalRead, toRead);
-      if (r > 0) totalRead += r;
-    } else if (!http.connected()) {
-      break;
+  if (bwRead == PLANE_BYTES && expectTwoPlanes) {
+    if (redBuffer) {
+      redRead = readExactInto(http, stream, redBuffer, PLANE_BYTES);
+      hasRedPlane = (redRead == PLANE_BYTES);
     } else {
-      delay(2);
+      // Если красный буфер не выделен — дочитываем поток в пустоту, чтобы корректно закрыть соединение
+      uint8_t sink[256];
+      size_t remain = PLANE_BYTES;
+      while (remain > 0 && http.connected()) {
+        size_t chunk = min(remain, sizeof(sink));
+        size_t got = readExactInto(http, stream, sink, chunk);
+        if (got == 0) break;
+        remain -= got;
+      }
     }
   }
 
@@ -347,8 +380,9 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
   String hdrMode = http.header("X-Active-Mode");
   http.end();
 
-  if (totalRead != FRAME_BYTES) {
-    Serial.printf("[HTTP] Недополучен кадр: %u / %d байт\n", (unsigned)totalRead, FRAME_BYTES);
+  if (bwRead != PLANE_BYTES || (expectTwoPlanes && redBuffer && !hasRedPlane)) {
+    Serial.printf("[HTTP] Недополучен кадр: bw=%u red=%u (expect2=%d)\n",
+                  (unsigned)bwRead, (unsigned)redRead, (int)expectTwoPlanes);
     return false;
   }
 
@@ -356,8 +390,11 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
   String finalRefresh = hdrRefresh.length() ? hdrRefresh : refreshMode;
   bool useFull = (finalRefresh == "full") || currentHash.isEmpty();
 
-  Serial.printf("[EPD] Отрисовка %s (%s), hash=%s\n",
-                hdrMode.c_str(), useFull ? "FULL" : "PARTIAL", finalHash.c_str());
+  Serial.printf("[EPD] Отрисовка %s (%s, %s), hash=%s\n",
+                hdrMode.c_str(),
+                useFull ? "FULL" : "PARTIAL",
+                hasRedPlane ? "3-COLOR" : "BW",
+                finalHash.c_str());
 
   drawFrameBuffer(useFull);
 
@@ -434,6 +471,8 @@ void handleLocalStatus() {
   doc["frame_hash"] = currentHash;
   doc["mode"] = currentMode;
   doc["partial_count"] = partialCount;
+  doc["has_red_plane"] = hasRedPlane;
+  doc["resolution"] = String(display.width()) + "x" + String(display.height());
   doc["server_url"] = activeServerUrl;
 #if OTA_ENABLED
   doc["ota_host"] = String(OTA_HOSTNAME) + ".local";
@@ -471,7 +510,6 @@ void handleLocalDiscover() {
 }
 
 void handleLocalMode() {
-  // Позволяет напрямую пробросить переключение режима через ESP32 на сервер
   if (localServer.hasArg("plain")) {
     JsonDocument doc;
     if (!deserializeJson(doc, localServer.arg("plain"))) {
@@ -485,7 +523,7 @@ void handleLocalMode() {
 
 void connectWiFi() {
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // минимальная задержка на push-запросы и OTA
+  WiFi.setSleep(false);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.printf("[WiFi] Подключение к %s", WIFI_SSID);
 
@@ -510,20 +548,16 @@ void connectWiFi() {
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n=== TRMNL 7.5\" E-Ink Client FW " FW_VERSION " ===");
+  Serial.println("\n=== TRMNL 7.5\" 3-Color E-Ink Client FW " FW_VERSION " ===");
 
-  frameBuffer = (uint8_t *)malloc(FRAME_BYTES);
-  if (!frameBuffer) {
-    Serial.printf("[MEM] ОШИБКА: не удалось выделить %d байт под frameBuffer (free heap=%u)\n",
-                  FRAME_BYTES, (unsigned)ESP.getFreeHeap());
-  } else {
-    memset(frameBuffer, 0, FRAME_BYTES);
-    Serial.printf("[MEM] Выделен frameBuffer %d байт (free heap=%u)\n",
-                  FRAME_BYTES, (unsigned)ESP.getFreeHeap());
-  }
+  bwBuffer = (uint8_t *)malloc(PLANE_BYTES);
+#if defined(PANEL_IS_3COLOR)
+  redBuffer = (uint8_t *)malloc(PLANE_BYTES);
+#endif
+  Serial.printf("[MEM] bw=%p red=%p plane=%d free_heap=%u\n",
+                bwBuffer, redBuffer, (int)PLANE_BYTES, (unsigned)ESP.getFreeHeap());
 
   // КРИТИЧНО для Waveshare e-Paper ESP32 Driver Board (Arduino-ESP32 3.x/4.x):
-  // передаём в GxEPD2 выделенную шину HSPI через selectSPI() ДО display.init()
   epdSpi.begin(EPD_SCK, -1, EPD_MOSI, EPD_CS);
   display.epd2.selectSPI(epdSpi, SPISettings(4000000, MSBFIRST, SPI_MODE0));
   display.init(115200, true, 10, false);
@@ -548,9 +582,11 @@ void setup() {
   Serial.printf("[HTTP] Локальный push-сервер запущен на порту %d\n", DEVICE_HTTP_PORT);
 
   if (WiFi.status() == WL_CONNECTED) {
+#if !defined(PANEL_IS_3COLOR)
     showStatusScreen("TRMNL 7.5\" Ready",
                      String("IP: ") + WiFi.localIP().toString(),
                      String("Server: ") + activeServerUrl);
+#endif
     sendDeviceEvent("boot", FW_VERSION);
     if (doHeartbeatAndSync(true)) {
       failedHeartbeats = 0;

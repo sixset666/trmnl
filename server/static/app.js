@@ -449,7 +449,7 @@
     $("btnScaleMode").addEventListener("click", (e) => {
       const exact = $("bezelWrapper").classList.toggle("exact-size");
       e.currentTarget.classList.toggle("active", exact);
-      e.currentTarget.textContent = exact ? "1:1 (800×480)" : "Вписать";
+      e.currentTarget.textContent = exact ? "1:1 (880×528)" : "Вписать";
     });
 
     // Вкладки
@@ -977,7 +977,7 @@
     es.addEventListener("frame_updated", (ev) => {
       const data = JSON.parse(ev.data || "{}");
       renderModeButtons(data.mode);
-      $("frameMeta").textContent = `hash: ${data.frame_hash} • ${(data.frame_bytes || 48000).toLocaleString("ru-RU")} Б • ${data.rendered_at || ""}`;
+      $("frameMeta").textContent = `hash: ${data.frame_hash} • ${(data.frame_bytes || 116160).toLocaleString("ru-RU")} Б • ${data.rendered_at || ""}`;
       reloadFrame(data.frame_hash, data.refresh_mode, true);
     });
 

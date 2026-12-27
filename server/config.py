@@ -55,38 +55,43 @@ HOTKEY_LIST = [
     {"combo": "Ctrl+Alt+R", "action": "refresh", "label": "Полное обновление (очистка)"},
 ]
 
-# Шрифты Windows (с фолбэком)
+# Шрифты (приоритет — встроенный Inter с кириллицей, фолбэк на системные Windows)
 FONTS_DIR = Path(r"C:\Windows\Fonts")
+PROJECT_FONTS_DIR = Path(__file__).resolve().parent / "assets" / "fonts"
 
 FONT_CANDIDATES = {
     "regular": [
+        PROJECT_FONTS_DIR / "Inter-SemiBold.ttf",
+        PROJECT_FONTS_DIR / "Inter-Medium.ttf",
         FONTS_DIR / "verdana.ttf",
-        FONTS_DIR / "tahoma.ttf",
         FONTS_DIR / "arial.ttf",
     ],
     "semibold": [
+        PROJECT_FONTS_DIR / "Inter-Bold.ttf",
+        PROJECT_FONTS_DIR / "Inter-SemiBold.ttf",
         FONTS_DIR / "tahomabd.ttf",
         FONTS_DIR / "verdanab.ttf",
-        FONTS_DIR / "arialbd.ttf",
     ],
     "bold": [
+        PROJECT_FONTS_DIR / "Inter-ExtraBold.ttf",
+        PROJECT_FONTS_DIR / "Inter-Bold.ttf",
         FONTS_DIR / "verdanab.ttf",
         FONTS_DIR / "tahomabd.ttf",
-        FONTS_DIR / "arialbd.ttf",
     ],
     "light": [
+        PROJECT_FONTS_DIR / "Inter-SemiBold.ttf",
+        PROJECT_FONTS_DIR / "Inter-Medium.ttf",
         FONTS_DIR / "verdana.ttf",
-        FONTS_DIR / "tahoma.ttf",
-        FONTS_DIR / "arial.ttf",
     ],
     "mono": [
+        PROJECT_FONTS_DIR / "Inter-Bold.ttf",
         FONTS_DIR / "verdanab.ttf",
-        FONTS_DIR / "tahomabd.ttf",
         FONTS_DIR / "consolab.ttf",
     ],
     "mono_bold": [
+        PROJECT_FONTS_DIR / "Inter-ExtraBold.ttf",
+        PROJECT_FONTS_DIR / "Inter-Bold.ttf",
         FONTS_DIR / "verdanab.ttf",
-        FONTS_DIR / "tahomabd.ttf",
         FONTS_DIR / "consolab.ttf",
     ],
 }

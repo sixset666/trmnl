@@ -35,20 +35,20 @@
   #include <ArduinoOTA.h>
 #endif
 
-// Выбор драйвера 7.5" дисплея
+// Выбор драйвера 7.5" дисплея (постраничный буфер HEIGHT / 4 = 12 КБ вместо 48 КБ в .dram0.bss)
 #if defined(PANEL_GDEY075T7)
-  GxEPD2_BW<GxEPD2_750_GDEY075T7, GxEPD2_750_GDEY075T7::HEIGHT> display(
+  GxEPD2_BW<GxEPD2_750_GDEY075T7, GxEPD2_750_GDEY075T7::HEIGHT / 4> display(
       GxEPD2_750_GDEY075T7(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
 #elif defined(PANEL_WAVESHARE_750_V1)
-  GxEPD2_BW<GxEPD2_750, GxEPD2_750::HEIGHT> display(
+  GxEPD2_BW<GxEPD2_750, GxEPD2_750::HEIGHT / 4> display(
       GxEPD2_750(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
 #else
-  GxEPD2_BW<GxEPD2_750_T7, GxEPD2_750_T7::HEIGHT> display(
+  GxEPD2_BW<GxEPD2_750_T7, GxEPD2_750_T7::HEIGHT / 4> display(
       GxEPD2_750_T7(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
 #endif
 
-// Статический буфер под ровно один кадр 800x480 1-bit (48 000 байт)
-static uint8_t frameBuffer[FRAME_BYTES];
+// Динамический буфер под один кадр 800x480 1-bit (48 000 байт в heap вместо .dram0.bss)
+static uint8_t *frameBuffer = nullptr;
 
 WebServer localServer(DEVICE_HTTP_PORT);
 Preferences prefs;
@@ -94,6 +94,10 @@ void showStatusScreen(const String &title, const String &line1, const String &li
 }
 
 void drawFrameBuffer(bool useFullRefresh) {
+  if (!frameBuffer) {
+    Serial.println("[EPD] frameBuffer не выделен!");
+    return;
+  }
   if (useFullRefresh || partialCount >= MAX_PARTIAL_BEFORE_FULL) {
     display.setFullWindow();
     partialCount = 0;
@@ -266,6 +270,10 @@ void sendDeviceEvent(const String &eventName, const String &value) {
 
 bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMode) {
   if (WiFi.status() != WL_CONNECTED) return false;
+  if (!frameBuffer) {
+    Serial.println("[MEM] frameBuffer не выделен!");
+    return false;
+  }
 
   HTTPClient http;
   String url = activeServerUrl + "/api/device/frame.bin?client=esp32";
@@ -478,6 +486,16 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println("\n=== TRMNL 7.5\" E-Ink Client FW " FW_VERSION " ===");
+
+  frameBuffer = (uint8_t *)malloc(FRAME_BYTES);
+  if (!frameBuffer) {
+    Serial.printf("[MEM] ОШИБКА: не удалось выделить %d байт под frameBuffer (free heap=%u)\n",
+                  FRAME_BYTES, (unsigned)ESP.getFreeHeap());
+  } else {
+    memset(frameBuffer, 0, FRAME_BYTES);
+    Serial.printf("[MEM] Выделен frameBuffer %d байт (free heap=%u)\n",
+                  FRAME_BYTES, (unsigned)ESP.getFreeHeap());
+  }
 
   // КРИТИЧНО для Waveshare e-Paper ESP32 Driver Board:
   // переназначаем SPI на нестандартные пины (13/12/14/15) ДО display.init()

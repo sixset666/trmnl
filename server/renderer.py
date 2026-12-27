@@ -329,7 +329,7 @@ def _draw_weather_icon(cv: TriColorCanvas, icon: str, cx: int, cy: int, size: in
 
 def _draw_header(cv: TriColorCanvas, title: str, now_dt: datetime) -> None:
     font_title = _load_font("bold", 28)
-    font_date = _load_font("semibold", 20)
+    font_date = _load_font("bold", 20)
     font_clock = _load_font("mono_bold", 29)
 
     # Фирменный красный акцент слева
@@ -350,7 +350,7 @@ def _draw_footer(cv: TriColorCanvas, active_mode: str, state: dict[str, Any], no
     cv.line([0, FOOTER_Y, SCREEN_WIDTH, FOOTER_Y], fill=BLACK, width=3)
 
     font_tab = _load_font("bold", 15)
-    font_meta = _load_font("mono_bold", 14)
+    font_meta = _load_font("bold", 15)
 
     x = 18
     y_top = FOOTER_Y + 9
@@ -378,7 +378,7 @@ def _draw_footer(cv: TriColorCanvas, active_mode: str, state: dict[str, Any], no
 
     meta_str = f"{now_dt.strftime('%H:%M')} | {status_str}"
     mw = _text_width(cv, meta_str, font_meta)
-    cv.text((SCREEN_WIDTH - 18 - mw, FOOTER_Y + 17), meta_str, fill=BLACK, font=font_meta)
+    cv.text((SCREEN_WIDTH - 18 - mw, FOOTER_Y + 15), meta_str, fill=BLACK, font=font_meta)
 
 
 def _draw_progress_bar(cv: TriColorCanvas, x: int, y: int, w: int, h: int, fraction: float, *, fill_color: int = BLACK) -> None:

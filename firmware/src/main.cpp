@@ -1,5 +1,5 @@
 /*
- * TRMNL 7.5" 3-Color E-Ink (FW 1.2.0) — тонкий клиент для
+ * TRMNL 7.5" 3-Color E-Ink (FW 1.2.1) — тонкий клиент для
  * Waveshare e-Paper ESP32 Driver Board Rev 3 + HINK-E075A07-A0 (880x528, Ч/Б/Красный, SSD1677).
  *
  * Формат /api/device/frame.bin:
@@ -30,6 +30,14 @@
   #define PLANE_BYTES ((SCREEN_WIDTH * SCREEN_HEIGHT) / 8)
 #endif
 
+// Разбиваем каждый слой (58 080 Б) на 8 полос по 7 260 Б, чтобы DRAM ESP32 не требовала
+// два смежных блока по 58 КБ (иначе красный слой может не выделиться при фрагментации кучи).
+#define STRIP_COUNT 8
+#define STRIP_ROWS  (SCREEN_HEIGHT / STRIP_COUNT)
+#define STRIP_BYTES (PLANE_BYTES / STRIP_COUNT)
+static_assert(SCREEN_HEIGHT % STRIP_COUNT == 0, "SCREEN_HEIGHT must be divisible by STRIP_COUNT");
+static_assert(PLANE_BYTES % STRIP_COUNT == 0, "PLANE_BYTES must be divisible by STRIP_COUNT");
+
 // Выбор драйвера 7.5" дисплея
 #if defined(PANEL_HINK_E075A07)
   // HINK-E075A07-A0 / GDEH075Z90 (880x528, Ч/Б/Красный, SSD1677)
@@ -50,9 +58,11 @@
 // Выделенная шина HSPI для Waveshare e-Paper ESP32 Driver Board (SCK=13, MOSI=14, CS=15)
 static SPIClass epdSpi(HSPI);
 
-// Два отдельных буфера слоёв в heap (чёрный + красный) для меньшей фрагментации RAM
-static uint8_t *bwBuffer = nullptr;
-static uint8_t *redBuffer = nullptr;
+// Два слоя в виде массивов из 8 полос в heap (чёрный + красный) для обхода фрагментации RAM
+static uint8_t *bwStrips[STRIP_COUNT] = {nullptr};
+static uint8_t *redStrips[STRIP_COUNT] = {nullptr};
+static bool bwReady = false;
+static bool redReady = false;
 static bool hasRedPlane = false;
 
 WebServer localServer(DEVICE_HTTP_PORT);
@@ -99,8 +109,8 @@ void showStatusScreen(const String &title, const String &line1, const String &li
 }
 
 void drawFrameBuffer(bool useFullRefresh) {
-  if (!bwBuffer) {
-    Serial.println("[EPD] bwBuffer не выделен!");
+  if (!bwReady) {
+    Serial.println("[EPD] bwStrips не выделены!");
     return;
   }
 
@@ -128,14 +138,17 @@ void drawFrameBuffer(bool useFullRefresh) {
   display.firstPage();
   do {
     display.fillScreen(GxEPD_WHITE);
-    // 1-й слой: чёрные чернила (1=чёрный, 0=прозрачно)
-    display.drawBitmap(ox, oy, bwBuffer, w, h, GxEPD_BLACK);
+    for (uint8_t s = 0; s < STRIP_COUNT; s++) {
+      int16_t sy = oy + (int16_t)s * STRIP_ROWS;
+      // 1-й слой: чёрные чернила (1=чёрный, 0=прозрачно)
+      display.drawBitmap(ox, sy, bwStrips[s], w, STRIP_ROWS, GxEPD_BLACK);
 #if defined(PANEL_IS_3COLOR)
-    // 2-й слой: красные чернила (1=красный, 0=прозрачно)
-    if (hasRedPlane && redBuffer) {
-      display.drawBitmap(ox, oy, redBuffer, w, h, GxEPD_RED);
-    }
+      // 2-й слой: красные чернила (1=красный, 0=прозрачно)
+      if (hasRedPlane && redReady) {
+        display.drawBitmap(ox, sy, redStrips[s], w, STRIP_ROWS, GxEPD_RED);
+      }
 #endif
+    }
   } while (display.nextPage());
 
 #if defined(PANEL_IS_3COLOR)
@@ -319,8 +332,8 @@ static size_t readExactInto(HTTPClient &http, WiFiClient *stream, uint8_t *dst, 
 
 bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMode) {
   if (WiFi.status() != WL_CONNECTED) return false;
-  if (!bwBuffer) {
-    Serial.println("[MEM] bwBuffer не выделен!");
+  if (!bwReady) {
+    Serial.println("[MEM] bwStrips не выделены!");
     return false;
   }
 
@@ -354,13 +367,22 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
   }
 
   WiFiClient *stream = http.getStreamPtr();
-  size_t bwRead = readExactInto(http, stream, bwBuffer, PLANE_BYTES);
+  size_t bwRead = 0;
+  for (uint8_t s = 0; s < STRIP_COUNT; s++) {
+    size_t got = readExactInto(http, stream, bwStrips[s], STRIP_BYTES);
+    bwRead += got;
+    if (got != STRIP_BYTES) break;
+  }
   size_t redRead = 0;
   hasRedPlane = false;
 
   if (bwRead == PLANE_BYTES && expectTwoPlanes) {
-    if (redBuffer) {
-      redRead = readExactInto(http, stream, redBuffer, PLANE_BYTES);
+    if (redReady) {
+      for (uint8_t s = 0; s < STRIP_COUNT; s++) {
+        size_t got = readExactInto(http, stream, redStrips[s], STRIP_BYTES);
+        redRead += got;
+        if (got != STRIP_BYTES) break;
+      }
       hasRedPlane = (redRead == PLANE_BYTES);
     } else {
       // Если красный буфер не выделен — дочитываем поток в пустоту, чтобы корректно закрыть соединение
@@ -380,7 +402,7 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
   String hdrMode = http.header("X-Active-Mode");
   http.end();
 
-  if (bwRead != PLANE_BYTES || (expectTwoPlanes && redBuffer && !hasRedPlane)) {
+  if (bwRead != PLANE_BYTES || (expectTwoPlanes && redReady && !hasRedPlane)) {
     Serial.printf("[HTTP] Недополучен кадр: bw=%u red=%u (expect2=%d)\n",
                   (unsigned)bwRead, (unsigned)redRead, (int)expectTwoPlanes);
     return false;
@@ -472,6 +494,8 @@ void handleLocalStatus() {
   doc["mode"] = currentMode;
   doc["partial_count"] = partialCount;
   doc["has_red_plane"] = hasRedPlane;
+  doc["red_ready"] = redReady;
+  doc["max_alloc_heap"] = ESP.getMaxAllocHeap();
   doc["resolution"] = String(display.width()) + "x" + String(display.height());
   doc["server_url"] = activeServerUrl;
 #if OTA_ENABLED
@@ -550,12 +574,41 @@ void setup() {
   delay(200);
   Serial.println("\n=== TRMNL 7.5\" 3-Color E-Ink Client FW " FW_VERSION " ===");
 
-  bwBuffer = (uint8_t *)malloc(PLANE_BYTES);
+  int bwOk = 0;
+  for (uint8_t s = 0; s < STRIP_COUNT; s++) {
+    bwStrips[s] = (uint8_t *)malloc(STRIP_BYTES);
+    if (bwStrips[s]) {
+      bwOk++;
+    } else {
+      break;
+    }
+  }
+  bwReady = (bwOk == STRIP_COUNT);
+
+  int redOk = 0;
 #if defined(PANEL_IS_3COLOR)
-  redBuffer = (uint8_t *)malloc(PLANE_BYTES);
+  for (uint8_t s = 0; s < STRIP_COUNT; s++) {
+    redStrips[s] = (uint8_t *)malloc(STRIP_BYTES);
+    if (redStrips[s]) {
+      redOk++;
+    } else {
+      break;
+    }
+  }
+  redReady = (redOk == STRIP_COUNT);
+  if (!redReady) {
+    for (uint8_t s = 0; s < STRIP_COUNT; s++) {
+      if (redStrips[s]) {
+        free(redStrips[s]);
+        redStrips[s] = nullptr;
+      }
+    }
+    redOk = 0;
+  }
 #endif
-  Serial.printf("[MEM] bw=%p red=%p plane=%d free_heap=%u\n",
-                bwBuffer, redBuffer, (int)PLANE_BYTES, (unsigned)ESP.getFreeHeap());
+  Serial.printf("[MEM] bw=%d/%d red=%d/%d strip=%dB free_heap=%u max_alloc=%u\n",
+                bwOk, STRIP_COUNT, redOk, STRIP_COUNT, (int)STRIP_BYTES,
+                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 
   // КРИТИЧНО для Waveshare e-Paper ESP32 Driver Board (Arduino-ESP32 3.x/4.x):
   epdSpi.begin(EPD_SCK, -1, EPD_MOSI, EPD_CS);

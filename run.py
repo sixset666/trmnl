@@ -9,7 +9,17 @@ import sys
 from typing import Any
 
 from server.app import create_app
-from server.config import APP_VERSION, DATA_DIR, DEFAULT_HOST, DEFAULT_PORT, DISCOVERY_UDP_PORT
+from server.config import (
+    APP_VERSION,
+    COLOR_PLANES,
+    DATA_DIR,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    DISCOVERY_UDP_PORT,
+    FRAME_BYTES,
+    SCREEN_HEIGHT,
+    SCREEN_WIDTH,
+)
 from server.discovery import DiscoveryResponder
 from server.hotkeys import HotkeyListener
 
@@ -132,7 +142,7 @@ def main() -> None:
     print(f"  TRMNL 7.5\" E-Ink Server v{APP_VERSION} запущен")
     print(f"  Веб-эмулятор на этом ПК:   http://localhost:{args.port}")
     print(f"  Адрес для прошивки ESP32:  http://{service.lan_ip}:{args.port}")
-    print("  API кадра для ESP32:       GET /api/device/frame.bin (48 000 байт)")
+    print(f"  API кадра для ESP32:       GET /api/device/frame.bin ({FRAME_BYTES:,} байт, {SCREEN_WIDTH}x{SCREEN_HEIGHT}, {COLOR_PLANES} слоя)")
     print("  Heartbeat от ESP32:        POST /api/device/heartbeat")
     print(f"  UDP автопоиск клиентов:    порт {DISCOVERY_UDP_PORT} ({'активен' if discovery_ok else 'ошибка'})")
     print("=" * 60)

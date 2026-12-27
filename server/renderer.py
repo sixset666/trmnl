@@ -99,6 +99,18 @@ def _load_font(variant: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.Im
     return ImageFont.load_default()
 
 
+_MEASURE_DRAW = ImageDraw.Draw(Image.new("L", (1, 1)))
+_THRESHOLD_LUTS: dict[int, list[int]] = {}
+
+
+def _get_threshold_lut(threshold: int) -> list[int]:
+    lut = _THRESHOLD_LUTS.get(threshold)
+    if lut is None:
+        lut = [255 if i >= threshold else 0 for i in range(256)]
+        _THRESHOLD_LUTS[threshold] = lut
+    return lut
+
+
 class TriColorCanvas:
     """Холст с двумя раздельными 1-битными слоями: чёрный (bw) и красный (red)."""
 
@@ -156,18 +168,46 @@ class TriColorCanvas:
             self.draw_red.line(xy, fill=1, width=width)
 
     def text(self, xy: tuple[int, int], text: str, fill: int = BLACK, font: ImageFont.ImageFont | None = None) -> None:
-        if fill == BLACK:
-            self.draw_bw.text(xy, text, fill=0, font=font)
-            self.draw_red.text(xy, text, fill=1, font=font)
-        elif fill == RED:
-            self.draw_bw.text(xy, text, fill=1, font=font)
-            self.draw_red.text(xy, text, fill=0, font=font)
+        if not text:
+            return
+        bbox = _MEASURE_DRAW.textbbox((0, 0), text, font=font)
+        if not bbox:
+            return
+        left, top, right, bottom = bbox
+        pad = 2
+        w = (right - left) + pad * 2
+        h = (bottom - top) + pad * 2
+        if w <= 0 or h <= 0:
+            return
+
+        # Рендерим с антиалиасингом в 8-битную маску и бинаризуем по порогу,
+        # чтобы убрать 1-пиксельные разрывы рваного 1-битного хинтинга FreeType.
+        mask_l = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask_l).text((-left + pad, -top + pad), text, fill=255, font=font)
+        fsize = int(getattr(font, "size", 16) or 16)
+        if fill == WHITE:
+            thr = 95
+        elif fsize <= 16:
+            thr = 95
+        elif fsize <= 24:
+            thr = 102
         else:
-            self.draw_bw.text(xy, text, fill=1, font=font)
-            self.draw_red.text(xy, text, fill=1, font=font)
+            thr = 115
+        mask = mask_l.point(_get_threshold_lut(thr))
+
+        dst = (int(xy[0]) + left - pad, int(xy[1]) + top - pad)
+        if fill == BLACK:
+            self.img_bw.paste(0, dst, mask)
+            self.img_red.paste(1, dst, mask)
+        elif fill == RED:
+            self.img_bw.paste(1, dst, mask)
+            self.img_red.paste(0, dst, mask)
+        else:
+            self.img_bw.paste(1, dst, mask)
+            self.img_red.paste(1, dst, mask)
 
     def textbbox(self, xy: tuple[int, int], text: str, font: ImageFont.ImageFont) -> tuple[int, int, int, int]:
-        return self.draw_bw.textbbox(xy, text, font=font)
+        return _MEASURE_DRAW.textbbox(xy, text, font=font)
 
     def paste_sprite_3c(self, bw_mask: Image.Image, red_mask: Image.Image, x: int, y: int) -> None:
         """Вклеивает 3-цветный спрайт с очисткой фона под ним (белый фон)."""
@@ -494,7 +534,7 @@ def _render_todo(cv: TriColorCanvas, state: dict[str, Any], weather: dict[str, A
     font_empty = _load_font("bold", 25)
     font_empty_sub = _load_font("semibold", 18)
     font_more = _load_font("bold", 16)
-    font_badge = _load_font("mono_bold", 14)
+    font_badge = _load_font("bold", 15)
 
     ordered = sorted(
         todos,
@@ -546,10 +586,10 @@ def _render_todo(cv: TriColorCanvas, state: dict[str, Any], weather: dict[str, A
                 by = y + 9
                 if is_overdue:
                     cv.rounded_rectangle([bx, by, right_edge, by + 23], radius=4, fill=RED)
-                    cv.text((bx + 6, by + 3), meta_str, fill=WHITE, font=font_badge)
+                    cv.text((bx + 6, by + 2), meta_str, fill=WHITE, font=font_badge)
                 else:
                     cv.rounded_rectangle([bx, by, right_edge, by + 23], radius=4, fill=WHITE, outline=BLACK, width=2)
-                    cv.text((bx + 6, by + 3), meta_str, fill=BLACK, font=font_badge)
+                    cv.text((bx + 6, by + 2), meta_str, fill=BLACK, font=font_badge)
                 meta_width = (right_edge - bx) + 10
 
             text_x = cb_x + cb_s + 14
@@ -630,14 +670,14 @@ def _render_todo(cv: TriColorCanvas, state: dict[str, Any], weather: dict[str, A
     cv.rounded_rectangle([rx, rc_y, rx + rw, rc_y + rc_h], radius=8, fill=BLACK)
     cv.text((rx + 13, rc_y + 11), "РАНГ БОССА", fill=WHITE, font=_load_font("bold", 13))
     lvl_badge = f"LVL {stats.get('rank_level', 1)}"
-    lw_b = _text_width(cv, lvl_badge, _load_font("mono_bold", 14))
+    lw_b = _text_width(cv, lvl_badge, _load_font("bold", 14))
     cv.rounded_rectangle([rx + rw - lw_b - 22, rc_y + 8, rx + rw - 10, rc_y + 30], radius=4, fill=RED)
-    cv.text((rx + rw - lw_b - 16, rc_y + 11), lvl_badge, fill=WHITE, font=_load_font("mono_bold", 14))
+    cv.text((rx + rw - lw_b - 16, rc_y + 10), lvl_badge, fill=WHITE, font=_load_font("bold", 14))
 
     rank_name = _truncate(cv, str(stats.get("rank_title") or "Стажёр"), _load_font("bold", 19), rw - 24)
     cv.text((rx + 13, rc_y + 31), rank_name, fill=WHITE, font=_load_font("bold", 19))
     streak_line = f"Серия: {stats.get('streak_days', 0)} дн. • Всего: {stats.get('total_completed', 0)}"
-    cv.text((rx + 13, rc_y + rc_h - 24), _truncate(cv, streak_line, _load_font("mono_bold", 13), rw - 24), fill=WHITE, font=_load_font("mono_bold", 13))
+    cv.text((rx + 13, rc_y + rc_h - 24), _truncate(cv, streak_line, _load_font("bold", 14), rw - 24), fill=WHITE, font=_load_font("bold", 14))
 
 
 def _render_weather(cv: TriColorCanvas, state: dict[str, Any], weather: dict[str, Any], now_dt: datetime) -> None:
@@ -710,7 +750,7 @@ def _render_weather(cv: TriColorCanvas, state: dict[str, Any], weather: dict[str
         ry = dy + idx * row_h
         cv.text((rx + 4, ry + 6), d_item.get("day", ""), fill=BLACK, font=_load_font("bold", 20))
         if d_item.get("date"):
-            cv.text((rx + 102, ry + 10), d_item["date"], fill=BLACK, font=_load_font("mono_bold", 15))
+            cv.text((rx + 102, ry + 10), d_item["date"], fill=BLACK, font=_load_font("bold", 15))
         _draw_weather_icon(cv, d_item.get("icon", "cloud"), rx + 178, ry + 19, size=34)
         t_max = _format_temp(d_item.get("max"), units)
         t_min = _format_temp(d_item.get("min"), units)
@@ -738,8 +778,8 @@ def _render_2fa(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, now
 
     cv.rounded_rectangle([24, HEADER_H + 14, SCREEN_WIDTH - 24, HEADER_H + 48], radius=5, fill=RED)
     cv.text((38, HEADER_H + 20), "КОДЫ ОБНОВЛЯЮТСЯ КАЖДЫЕ 30 СЕК  •  НЕ ОСТАВЛЯЙТЕ НА ЭКРАНЕ", fill=WHITE, font=_load_font("bold", 14))
-    bw = _text_width(cv, badge, _load_font("mono_bold", 15))
-    cv.text((SCREEN_WIDTH - 38 - bw, HEADER_H + 20), badge, fill=WHITE, font=_load_font("mono_bold", 15))
+    bw = _text_width(cv, badge, _load_font("bold", 15))
+    cv.text((SCREEN_WIDTH - 38 - bw, HEADER_H + 20), badge, fill=WHITE, font=_load_font("bold", 15))
 
     accounts = state.get("totp_accounts") or []
     if not accounts:
@@ -831,12 +871,12 @@ def _render_dashboard(cv: TriColorCanvas, state: dict[str, Any], weather: dict[s
     card_h = FOOTER_Y - 14 - card_y
     cv.rounded_rectangle([24, card_y, split_x - 22, card_y + card_h], radius=8, fill=WHITE, outline=BLACK, width=3)
     cv.text((38, card_y + 12), f"LVL {stats.get('rank_level', 1)} • {stats.get('rank_short', 'Стажёр').upper()}", fill=RED, font=_load_font("bold", 17))
-    cv.text((38, card_y + 37), f"Серия: {stats.get('streak_days', 0)} дн. • Всего: {stats.get('total_completed', 0)}", fill=BLACK, font=_load_font("mono_bold", 14))
+    cv.text((38, card_y + 37), f"Серия: {stats.get('streak_days', 0)} дн. • Всего: {stats.get('total_completed', 0)}", fill=BLACK, font=_load_font("bold", 14))
     cv.line([38, card_y + 62, split_x - 36, card_y + 62], fill=BLACK, width=2)
     if dev.get("online"):
         kind = "SIM" if dev.get("is_simulator") else "ESP32"
         ip = dev.get("ip") or "—"
-        cv.text((38, card_y + 74), _truncate(cv, f"{kind}: {ip}", _load_font("mono_bold", 15), split_x - 74), fill=BLACK, font=_load_font("mono_bold", 15))
+        cv.text((38, card_y + 74), _truncate(cv, f"{kind}: {ip}", _load_font("bold", 15), split_x - 74), fill=BLACK, font=_load_font("bold", 15))
     else:
         cv.text((38, card_y + 74), "ESP32: ожидание платы", fill=BLACK, font=_load_font("bold", 15))
 
@@ -849,8 +889,8 @@ def _render_dashboard(cv: TriColorCanvas, state: dict[str, Any], weather: dict[s
 
     cv.text((rx, HEADER_H + 16), f"АКТУАЛЬНЫЕ ЗАДАЧИ ({len(pending)})", fill=BLACK, font=_load_font("bold", 17))
     done_badge = f"Готово: {done_count}/{len(todos)}"
-    dbw = _text_width(cv, done_badge, _load_font("mono_bold", 15))
-    cv.text((rx + rw - dbw, HEADER_H + 17), done_badge, fill=BLACK, font=_load_font("mono_bold", 15))
+    dbw = _text_width(cv, done_badge, _load_font("bold", 15))
+    cv.text((rx + rw - dbw, HEADER_H + 17), done_badge, fill=BLACK, font=_load_font("bold", 15))
 
     y = HEADER_H + 50
     if not pending:
@@ -894,7 +934,7 @@ def _render_dashboard(cv: TriColorCanvas, state: dict[str, Any], weather: dict[s
         title_color=RED,
     )
     acc_count = len(state.get("totp_accounts") or [])
-    cv.text((bx + 2, mascot_y + 100), f"2FA: {acc_count}  •  Ctrl+Alt+6 Фокус", fill=BLACK, font=_load_font("mono_bold", 15))
+    cv.text((bx + 2, mascot_y + 100), f"2FA: {acc_count}  •  Ctrl+Alt+6 Фокус", fill=BLACK, font=_load_font("bold", 15))
 
 
 def _render_focus(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, now_ts: float) -> None:
@@ -994,7 +1034,7 @@ def _render_agent(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, n
     ttl_badge = f"Автовозврат: {max(0, int(math.ceil(float(expires_at) - now_ts)))}с" if expires_at else ""
 
     if source or subtitle or ttl_badge:
-        font_src = _load_font("mono_bold", 14)
+        font_src = _load_font("bold", 14)
         font_sub = _load_font("semibold", 18)
         sw = _text_width(cv, source, font_src) + 18
         cv.rounded_rectangle([pad_x, y, pad_x + sw, y + 27], radius=5, fill=RED)
@@ -1110,7 +1150,7 @@ def _render_agent(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, n
 
     if footer_note:
         cv.line([pad_x, FOOTER_Y - 30, SCREEN_WIDTH - pad_x, FOOTER_Y - 30], fill=BLACK, width=2)
-        cv.text((pad_x, FOOTER_Y - 24), _truncate(cv, footer_note, _load_font("mono_bold", 14), content_w), fill=BLACK, font=_load_font("mono_bold", 14))
+        cv.text((pad_x, FOOTER_Y - 24), _truncate(cv, footer_note, _load_font("bold", 14), content_w), fill=BLACK, font=_load_font("bold", 14))
 
 
 def render_frame(

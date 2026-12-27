@@ -47,6 +47,9 @@
       GxEPD2_750_T7(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
 #endif
 
+// Выделенная шина HSPI для Waveshare e-Paper ESP32 Driver Board (SCK=13, MOSI=14, CS=15)
+static SPIClass epdSpi(HSPI);
+
 // Динамический буфер под один кадр 800x480 1-bit (48 000 байт в heap вместо .dram0.bss)
 static uint8_t *frameBuffer = nullptr;
 
@@ -497,13 +500,14 @@ void setup() {
                   FRAME_BYTES, (unsigned)ESP.getFreeHeap());
   }
 
-  // КРИТИЧНО для Waveshare e-Paper ESP32 Driver Board:
-  // переназначаем SPI на нестандартные пины (13/12/14/15) ДО display.init()
-  SPI.end();
-  SPI.begin(EPD_SCK, EPD_MISO, EPD_MOSI, EPD_CS);
-
-  display.init(115200, true, 2, false);
+  // КРИТИЧНО для Waveshare e-Paper ESP32 Driver Board (Arduino-ESP32 3.x/4.x):
+  // передаём в GxEPD2 выделенную шину HSPI через selectSPI() ДО display.init()
+  epdSpi.begin(EPD_SCK, -1, EPD_MOSI, EPD_CS);
+  display.epd2.selectSPI(epdSpi, SPISettings(4000000, MSBFIRST, SPI_MODE0));
+  display.init(115200, true, 10, false);
   display.setRotation(0);
+  Serial.printf("[EPD] HSPI(SCK=%d,MOSI=%d,CS=%d) DC=%d RST=%d BUSY=%d (level=%d)\n",
+                EPD_SCK, EPD_MOSI, EPD_CS, EPD_DC, EPD_RST, EPD_BUSY, digitalRead(EPD_BUSY));
 
   loadSavedServerUrl();
   connectWiFi();

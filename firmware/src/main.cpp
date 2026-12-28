@@ -1,5 +1,5 @@
 /*
- * TRMNL 7.5" 3-Color E-Ink (FW 1.3.2) — тонкий клиент для
+ * TRMNL 7.5" 3-Color E-Ink (FW 1.3.3) — тонкий клиент для
  * Waveshare e-Paper ESP32 Driver Board Rev 3 + HINK-E075A07-A0 (880x528, Ч/Б/Красный, SSD1677).
  *
  * Формат /api/device/frame.bin:
@@ -82,18 +82,18 @@ static uint16_t failedHeartbeats = 0;
 static uint32_t lastDrawMs = 0;
 
 #if defined(PANEL_IS_3COLOR)
-// Настройки быстрого Ч/Б режима для SSD1677 (Split-Phase LUT v3 Max-White, cmd 0x32)
+// Настройки быстрого Ч/Б режима для SSD1677 (Split-Phase LUT v4 — конфиг E1: ±13V, ~50+ Гц, анти-гостинг)
 static String fastMode = "fast";     // "fast" | "hybrid" | "color"
 static bool fastInvert = false;      // инверсия полярности при необходимости
-static uint8_t fastShake = 6;        // Group 0 фаза A (короткая встряска VSH1)
-static uint8_t fastClear = 22;       // Group 0 фазы B+C (мощное выбеливание VSL)
-static uint8_t fastHold = 20;        // Group 1 фазы A+B (чистая запись чёрного VSH1 при LUT1=VSS)
+static uint8_t fastShake = 8;        // Group 0 фаза A (короткая встряска VSH1)
+static uint8_t fastClear = 14;       // Group 0 фазы B+C (чистое выбеливание VSL без розового)
+static uint8_t fastHold = 18;        // Group 1 фазы A+B (чистая запись чёрного VSH1 при LUT1=VSS)
 static uint8_t fastTrim = 0;         // Group 2 опциональная добелка фона (0..20)
-static uint8_t fastRp = 1;           // Повторы очистки Group 0 (0=1 проход, 1=2 прохода для белизны)
-static uint8_t fastFps = 0x11;       // Частота кадров LUT (0x00=медленнее/белее, 0x11=~33Гц, 0x22=~50Гц)
-static uint8_t fastVsh = 0x49;       // cmd 0x04 VSH1: 0=OTP, 0x41=+15V, 0x49=+17V (макс. чёрный)
-static uint8_t fastVsl = 0x3A;       // cmd 0x04 VSL:  0=OTP, 0x32=-15V, 0x3A=-17V (макс. белый)
-static uint8_t fastVgh = 0;          // cmd 0x03 VGH:  0=OTP, 0x17=+20V
+static uint8_t fastRp = 1;           // Повторы очистки Group 0 (1 = 2 прохода, убирает тени)
+static uint8_t fastFps = 0x33;       // Частота кадров LUT (0x33 = быстрый импульс, не поднимает красный)
+static uint8_t fastVsh = 55;         // cmd 0x04 VSH1: 55 (0x37) ≈ +13V — чёткий чёрный без розового
+static uint8_t fastVsl = 42;         // cmd 0x04 VSL:  42 (0x2A) ≈ -13V — чистый белый без розового
+static uint8_t fastVgh = 0;          // cmd 0x03 VGH:  0=OTP
 static uint8_t fastVcom = 0;         // cmd 0x2C VCOM: 0=OTP
 static bool localRedrawRequested = false;
 #endif
@@ -380,25 +380,36 @@ void drawFrameBuffer(bool useFullRefresh) {
 void loadSavedServerUrl() {
   if (prefs.begin("trmnl", true)) {
     String saved = prefs.getString("server_url", "");
+    String savedCfgUrl = prefs.getString("cfg_url", "");
 #if defined(PANEL_IS_3COLOR)
-    String fm = prefs.getString("f3_mode", "fast");
+    String fm = prefs.getString("f4_mode", "fast");
     if (fm == "hybrid" || fm == "fast" || fm == "color") fastMode = fm;
     fastInvert = prefs.getBool("fast_inv", false);
-    fastShake = prefs.getUChar("f3_shake", 6);
-    fastClear = prefs.getUChar("f3_clear", 22);
-    fastHold = prefs.getUChar("f3_hold", 20);
-    fastTrim = prefs.getUChar("f3_trim", 0);
-    fastRp = prefs.getUChar("f3_rp", 1);
-    fastFps = prefs.getUChar("f3_fps", 0x11);
-    fastVsh = prefs.getUChar("f3_vsh", 0x49);
-    fastVsl = prefs.getUChar("f3_vsl", 0x3A);
-    fastVgh = prefs.getUChar("f3_vgh", 0);
-    fastVcom = prefs.getUChar("f3_vcom", 0);
-    Serial.printf("[NVS] LUT v3: mode=%s shake=%u clear=%u hold=%u rp=%u fps=0x%02X vsh=0x%02X vsl=0x%02X vgh=0x%02X vcom=0x%02X\n",
+    fastShake = prefs.getUChar("f4_shake", 8);
+    fastClear = prefs.getUChar("f4_clear", 14);
+    fastHold = prefs.getUChar("f4_hold", 18);
+    fastTrim = prefs.getUChar("f4_trim", 0);
+    fastRp = prefs.getUChar("f4_rp", 1);
+    fastFps = prefs.getUChar("f4_fps", 0x33);
+    fastVsh = prefs.getUChar("f4_vsh", 55);
+    fastVsl = prefs.getUChar("f4_vsl", 42);
+    fastVgh = prefs.getUChar("f4_vgh", 0);
+    fastVcom = prefs.getUChar("f4_vcom", 0);
+    Serial.printf("[NVS] LUT v4 (E1): mode=%s shake=%u clear=%u hold=%u rp=%u fps=0x%02X vsh=0x%02X vsl=0x%02X vgh=0x%02X vcom=0x%02X\n",
                   fastMode.c_str(), fastShake, fastClear, fastHold, fastRp, fastFps, fastVsh, fastVsl, fastVgh, fastVcom);
 #endif
     prefs.end();
-    if (saved.startsWith("http://") || saved.startsWith("https://")) {
+
+    // Если при перепрошивке изменили SERVER_URL в config.h — сбрасываем старый адрес из NVS
+    if (savedCfgUrl != String(SERVER_URL)) {
+      activeServerUrl = SERVER_URL;
+      if (prefs.begin("trmnl", false)) {
+        prefs.putString("cfg_url", SERVER_URL);
+        prefs.putString("server_url", SERVER_URL);
+        prefs.end();
+      }
+      Serial.printf("[NVS] Обновлён SERVER_URL из прошивки: %s\n", activeServerUrl.c_str());
+    } else if (saved.startsWith("http://") || saved.startsWith("https://")) {
       activeServerUrl = saved;
       Serial.printf("[NVS] Сохранённый адрес сервера: %s\n", activeServerUrl.c_str());
     }
@@ -748,7 +759,7 @@ void handleLocalStatus() {
   doc["fast_vsl"] = fastVsl;
   doc["fast_vgh"] = fastVgh;
   doc["fast_vcom"] = fastVcom;
-  doc["lut_version"] = "split-v3-maxwhite";
+  doc["lut_version"] = "split-v4-e1";
 #endif
   doc["resolution"] = String(display.width()) + "x" + String(display.height());
   doc["server_url"] = activeServerUrl;
@@ -886,18 +897,18 @@ void handleLocalFastCfg() {
   }
 
   if (changed && prefs.begin("trmnl", false)) {
-    prefs.putString("f3_mode", fastMode);
+    prefs.putString("f4_mode", fastMode);
     prefs.putBool("fast_inv", fastInvert);
-    prefs.putUChar("f3_shake", fastShake);
-    prefs.putUChar("f3_clear", fastClear);
-    prefs.putUChar("f3_hold", fastHold);
-    prefs.putUChar("f3_trim", fastTrim);
-    prefs.putUChar("f3_rp", fastRp);
-    prefs.putUChar("f3_fps", fastFps);
-    prefs.putUChar("f3_vsh", fastVsh);
-    prefs.putUChar("f3_vsl", fastVsl);
-    prefs.putUChar("f3_vgh", fastVgh);
-    prefs.putUChar("f3_vcom", fastVcom);
+    prefs.putUChar("f4_shake", fastShake);
+    prefs.putUChar("f4_clear", fastClear);
+    prefs.putUChar("f4_hold", fastHold);
+    prefs.putUChar("f4_trim", fastTrim);
+    prefs.putUChar("f4_rp", fastRp);
+    prefs.putUChar("f4_fps", fastFps);
+    prefs.putUChar("f4_vsh", fastVsh);
+    prefs.putUChar("f4_vsl", fastVsl);
+    prefs.putUChar("f4_vgh", fastVgh);
+    prefs.putUChar("f4_vcom", fastVcom);
     prefs.end();
     Serial.printf("[FAST_CFG] mode=%s shake=%u clear=%u hold=%u rp=%u fps=0x%02X vsh=0x%02X vsl=0x%02X vgh=0x%02X vcom=0x%02X\n",
                   fastMode.c_str(), fastShake, fastClear, fastHold, fastRp, fastFps, fastVsh, fastVsl, fastVgh, fastVcom);
@@ -917,7 +928,7 @@ void handleLocalFastCfg() {
   doc["ok"] = true;
   doc["changed"] = changed;
   doc["redraw_queued"] = redrawQueued;
-  doc["lut_version"] = "split-v3-maxwhite";
+  doc["lut_version"] = "split-v4-e1";
   doc["fast_mode"] = fastMode;
   doc["fast_invert"] = fastInvert;
   doc["fast_shake"] = fastShake;
@@ -968,7 +979,7 @@ void setup() {
   delay(200);
   Serial.println("\n=== TRMNL 7.5\" 3-Color E-Ink Client FW " FW_VERSION " ===");
 #if defined(PANEL_IS_3COLOR)
-  Serial.println("[LUT] Split-Phase v3 Max-White (VSH1=+17V, VSL=-17V, 2x clear @ ~33Hz)");
+  Serial.println("[LUT] Split-Phase v4 E1 (±13V, fps=0x33, 2x clear anti-ghost)");
 #endif
 
   int bwOk = 0;

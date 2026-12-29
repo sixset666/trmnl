@@ -130,13 +130,7 @@ def main() -> None:
     discovery_ok = discovery.start()
 
     hotkey_listener: HotkeyListener | None = None
-    if not args.no_hotkeys:
-        def _on_hotkey(action: str, label: str) -> None:
-            force = action == "refresh"
-            service.switch_mode(action, force_full=force, source=f"hotkey:{label}")
-
-        hotkey_listener = HotkeyListener(_on_hotkey)
-        hotkey_listener.start()
+    print("[HOTKEYS] Персональные хоткеи настраиваются в приложении Делюги.")
 
     print("=" * 60)
     print(f"  TRMNL 7.5\" E-Ink Server v{APP_VERSION} запущен")

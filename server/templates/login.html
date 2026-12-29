@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Делюги — профили</title>
+<link rel="stylesheet" href="/static/style.css"><style>main{max-width:480px;margin:6vh auto;padding:24px}input,button{width:100%;padding:12px;margin:8px 0;box-sizing:border-box}p{line-height:1.5}#error{color:#a00}</style></head>
+<body><main><h1>Выберите профиль</h1><p>У каждого профиля свои данные и свой экран. Выбор сохранённого профиля — без пароля.</p>
+<div id="profiles"></div><hr><form id="profileForm"><label>Название нового профиля<input id="name" maxlength="64"></label>
+<details><summary>Подключить профиль с другого устройства</summary><label>Ключ из настроек «Делюг»<input id="token" type="password" autocomplete="off"></label></details>
+<button>Подключить профиль</button></form><p id="error" role="status"></p></main>
+<script>
+const storageKey = "delugiProfiles";
+let profiles = [];
+try { profiles = JSON.parse(localStorage.getItem(storageKey) || "[]"); } catch (_) {}
+async function connect(body, create) {
+  document.getElementById("error").textContent = "";
+  try {
+    const res = await fetch(`/api/profiles/${create ? "create" : "select"}`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || "Не удалось выбрать профиль");
+    profiles = profiles.filter(p => p.id !== data.user.id);
+    profiles.push({...data.user, token:data.token});
+    localStorage.setItem(storageKey, JSON.stringify(profiles));
+    location.replace("/");
+  } catch (e) { document.getElementById("error").textContent = e.message; }
+}
+for (const profile of profiles) {
+  const button = document.createElement("button");
+  button.textContent = profile.name;
+  button.onclick = () => connect({token:profile.token}, false);
+  document.getElementById("profiles").append(button);
+}
+document.getElementById("profileForm").onsubmit = e => {
+  e.preventDefault();
+  const token = document.getElementById("token").value.trim();
+  connect(token ? {token} : {name:document.getElementById("name").value}, !token);
+};
+</script></body></html>

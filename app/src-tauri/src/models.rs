@@ -92,6 +92,12 @@ pub struct AppSettings {
     pub github_token: String,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub hotkeys_enabled: bool,
+    #[serde(default)]
+    pub hotkeys_extra_shift: bool,
+    #[serde(default)]
+    pub hotkey_bindings: std::collections::HashMap<String, String>,
 }
 
 pub fn default_github_repo() -> String {
@@ -113,6 +119,9 @@ impl Default for AppSettings {
             github_repo: default_github_repo(),
             github_token: String::new(),
             auto_check_updates: true,
+            hotkeys_enabled: true,
+            hotkeys_extra_shift: false,
+            hotkey_bindings: std::collections::HashMap::new(),
         }
     }
 }
@@ -217,6 +226,7 @@ pub struct SyncStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSnapshot {
+    pub profile: Option<crate::profiles::ProfileInfo>,
     pub client_id: String,
     pub settings: AppSettings,
     pub lists: Vec<TodoList>,
@@ -260,6 +270,8 @@ pub struct SyncRequest {
 #[derive(Debug, Deserialize)]
 pub struct SyncResponse {
     pub ok: bool,
+    #[serde(default)]
+    pub profile_id: Option<String>,
     #[serde(default)]
     pub server_time_ms: i64,
     #[serde(default)]

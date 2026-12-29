@@ -164,7 +164,8 @@ TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "name": "push_agent_screen",
         "description": (
-            "Выводит произвольную структурированную карточку на 5-й экран [5] АГЕНТ (800x480 1-bit E-Ink). "
+            "Добавляет сообщение в сохраняемую очередь экрана [5] АГЕНТ (880x528). "
+            "Открытая карточка не вытесняется. Следующие идут по приоритету, затем FIFO; прочитанные остаются в истории. "
             "Поддерживает блоки: metrics, text, list, checklist, table."
         ),
         "inputSchema": {
@@ -190,11 +191,24 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     },
                 },
                 "footer_note": {"type": "string", "description": "Строка внизу над статус-баром."},
-                "ttl_sec": {"type": "integer", "description": "Через сколько секунд автоматически вернуть прошлый экран (0/null = не возвращать)."},
+                "priority": {"type": "string", "enum": ["normal", "high", "urgent"], "description": "Приоритет в очереди: обычный, важный или срочный. По умолчанию normal."},
+                "ttl_sec": {"type": "integer", "minimum": 0, "maximum": 86400, "description": "Время показа с момента открытия карточки; 0 = до прочтения вручную. Затем следующая карточка или возврат на прошлую страницу."},
                 "switch_now": {"type": "boolean", "description": "Сразу переключить экран на [5] АГЕНТ (по умолчанию true)."},
             },
             "required": ["title", "blocks"],
         },
+    },
+    {
+        "name": "list_agent_messages",
+        "description": "Возвращает текущую карточку, очередь по приоритетам и страницу истории сообщений текущего профиля.",
+        "inputSchema": {"type": "object", "properties": {
+            "offset": {"type": "integer", "minimum": 0, "description": "Смещение истории"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Размер страницы истории, по умолчанию 20"}}},
+    },
+    {
+        "name": "acknowledge_agent_message",
+        "description": "По просьбе пользователя отмечает сообщение прочитанным, сохраняет его в истории и открывает следующее, если показан Агент.",
+        "inputSchema": {"type": "object", "properties": {"message_id": {"type": "string"}}, "required": ["message_id"]},
     },
     {
         "name": "get_weather",
@@ -434,7 +448,7 @@ def _dispatch_tool(service: Any, name: str, args: dict[str, Any]) -> dict[str, A
         screen = service.storage.set_agent_screen(args)
         switch_now = bool(args.get("switch_now", True))
         if switch_now:
-            frame = service.switch_mode("agent", force_full=True, source="mcp:push_agent_screen")
+            frame = service.switch_mode("agent", force_full=False, source="mcp:push_agent_screen")
         else:
             frame = service.rebuild_frame(refresh_mode="partial", notify=True, push=service.storage.get_active_mode() == "agent")
         return _text_result(
@@ -442,9 +456,22 @@ def _dispatch_tool(service: Any, name: str, args: dict[str, Any]) -> dict[str, A
                 "ok": True,
                 "active_mode": frame.mode,
                 "frame_hash": frame.frame_hash,
-                "screen": screen,
+                "screen": service.storage.get_agent_message(screen["id"]),
             }
         )
+
+    if name == "list_agent_messages":
+        offset = max(0, int(args.get("offset", 0)))
+        limit = max(1, min(100, int(args.get("limit", 20))))
+        return _text_result({"ok": True, **service.storage.get_agent_messages(offset, limit)})
+
+    if name == "acknowledge_agent_message":
+        try:
+            message = service.storage.act_on_agent_message(str(args.get("message_id") or ""), "acknowledge")
+        except KeyError:
+            raise ValueError("Сообщение не найдено")
+        service.rebuild_frame(refresh_mode="partial", notify=True, push=service.storage.get_active_mode() == "agent")
+        return _text_result({"ok": True, "message": message})
 
     if name == "get_weather":
         force = bool(args.get("force_refresh", False))
@@ -737,6 +764,7 @@ def build_mcp_info(server_lan_url: str, base_dir: str) -> dict[str, Any]:
             "mcpServers": {
                 "trmnl": {
                     "url": "http://127.0.0.1:8090/mcp",
+                    "headers": {"Authorization": "Bearer <КЛЮЧ_ПРОФИЛЯ>"},
                 }
             }
         },
@@ -745,7 +773,7 @@ def build_mcp_info(server_lan_url: str, base_dir: str) -> dict[str, Any]:
                 "trmnl": {
                     "command": "python",
                     "args": [stdio_script],
-                    "env": {"TRMNL_URL": "http://127.0.0.1:8090"},
+                    "env": {"TRMNL_URL": "http://127.0.0.1:8090", "TRMNL_PROFILE_TOKEN": "<КЛЮЧ_ПРОФИЛЯ>"},
                 }
             }
         },

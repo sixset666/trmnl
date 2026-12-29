@@ -22,6 +22,11 @@ def main() -> None:
     base_url = os.environ.get("TRMNL_URL", "http://127.0.0.1:8090").rstrip("/")
     mcp_url = f"{base_url}/mcp"
     session = requests.Session()
+    token = os.environ.get("TRMNL_PROFILE_TOKEN", "")
+    if not token:
+        print("Укажите TRMNL_PROFILE_TOKEN из настроек своего профиля Делюг", file=sys.stderr)
+        return
+    session.headers["Authorization"] = f"Bearer {token}"
 
     for raw_line in sys.stdin:
         line = raw_line.strip()

@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
 use crate::models::{PingResult, SyncRequest, SyncResponse, SyncStatus};
-use crate::store::LocalStore;
+use crate::profiles::ProfileManager;
 
 #[derive(Clone)]
 pub struct SyncHandle {
@@ -14,8 +14,36 @@ pub struct SyncHandle {
 }
 
 impl SyncHandle {
+    pub async fn verify_profile(
+        &self,
+        active: &crate::profiles::ActiveProfile,
+    ) -> Result<(), String> {
+        let profile = active.info.as_ref().ok_or("Выберите профиль")?;
+        let response = self
+            .client
+            .get(format!("{}/api/profiles/current", profile.server_url))
+            .bearer_auth(&active.token)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|_| "Сервер профиля недоступен")?;
+        if !response.status().is_success() {
+            return Err(
+                "Сервер не подтвердил профиль. Проверьте адрес, ключ и версию сервера.".into(),
+            );
+        }
+        let body: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|_| "Сервер вернул неверный профиль")?;
+        if body["ok"] != true || body["user"]["id"].as_str() != Some(profile.id.as_str()) {
+            return Err("Сервер вернул другой профиль — обмен остановлен".into());
+        }
+        Ok(())
+    }
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -67,34 +95,30 @@ impl SyncHandle {
         }
     }
 
-    pub async fn sync_once(&self, app: &AppHandle, store: &Arc<LocalStore>) -> SyncStatus {
+    pub async fn sync_once(&self, app: &AppHandle, profiles: &Arc<ProfileManager>) -> SyncStatus {
+        let active = profiles.active();
+        let store = &active.store;
+        if active.info.is_none() {
+            return store.set_sync_state(false, false, None);
+        }
         let settings = store.get_settings();
         let base = settings.server_url.trim_end_matches('/').to_string();
 
         let status = store.set_sync_state(store.get_sync_status().online, true, None);
-        let _ = app.emit("sync-status", &status);
+        if profiles.is_current(&active) {
+            let _ = app.emit("sync-status", serde_json::json!({"profile_id": active.info.as_ref().map(|p| &p.id), "status": &status}));
+        }
 
-        // 1. Быстрая проверка доступности /api/ping
-        let ping_url = format!("{base}/api/ping");
-        let ping_ok = match self
-            .client
-            .get(&ping_url)
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await
-        {
-            Ok(r) if r.status().is_success() => true,
-            _ => false,
-        };
-
-        if !ping_ok {
-            let offline = store.set_sync_state(
-                false,
-                false,
-                Some("Сервер недоступен — изменения хранятся локально".to_string()),
-            );
-            let _ = app.emit("sync-status", &offline);
+        // До отправки личных данных убеждаемся, что это многопользовательский сервер нужного профиля.
+        if let Err(message) = self.verify_profile(&active).await {
+            let offline = store.set_sync_state(false, false, Some(message));
+            if profiles.is_current(&active) {
+                let _ = app.emit("sync-status", serde_json::json!({"profile_id": active.info.as_ref().map(|p| &p.id), "status": &offline}));
+            }
             return offline;
+        }
+        if !profiles.is_current(&active) {
+            return store.set_sync_state(false, false, None);
         }
 
         // 2. Двусторонняя синхронизация /api/sync
@@ -111,37 +135,64 @@ impl SyncHandle {
         match self
             .client
             .post(&sync_url)
+            .bearer_auth(&active.token)
             .timeout(Duration::from_secs(5))
             .json(&payload)
             .send()
             .await
         {
             Ok(resp) if resp.status().is_success() => match resp.json::<SyncResponse>().await {
-                Ok(body) if body.ok => {
+                Ok(body)
+                    if body.ok
+                        && body.profile_id.as_deref()
+                            == active.info.as_ref().map(|p| p.id.as_str()) =>
+                {
                     let changed = store
                         .apply_sync_response(&todo_versions, &list_versions, body)
                         .unwrap_or(false);
                     let ok_status = store.set_sync_state(true, false, None);
-                    let _ = app.emit("sync-status", &ok_status);
+                    if profiles.is_current(&active) {
+                        let _ = app.emit("sync-status", serde_json::json!({"profile_id": active.info.as_ref().map(|p| &p.id), "status": &ok_status}));
+                    }
                     if changed {
-                        let _ = app.emit("data-updated", store.snapshot());
+                        if profiles.is_current(&active) {
+                            let _ = app.emit("data-updated", profiles.snapshot());
+                        }
                     }
                     ok_status
                 }
                 Ok(_) => {
-                    let st = store.set_sync_state(false, false, Some("Сервер отклонил пакет синхронизации".to_string()));
-                    let _ = app.emit("sync-status", &st);
+                    let st = store.set_sync_state(
+                        false,
+                        false,
+                        Some("Сервер отклонил пакет синхронизации".to_string()),
+                    );
+                    if profiles.is_current(&active) {
+                        let _ = app.emit("sync-status", serde_json::json!({"profile_id": active.info.as_ref().map(|p| &p.id), "status": &st}));
+                    }
                     st
                 }
                 Err(e) => {
-                    let st = store.set_sync_state(false, false, Some(format!("Ошибка ответа сервера: {e}")));
-                    let _ = app.emit("sync-status", &st);
+                    let st = store.set_sync_state(
+                        false,
+                        false,
+                        Some(format!("Ошибка ответа сервера: {e}")),
+                    );
+                    if profiles.is_current(&active) {
+                        let _ = app.emit("sync-status", serde_json::json!({"profile_id": active.info.as_ref().map(|p| &p.id), "status": &st}));
+                    }
                     st
                 }
             },
             Ok(resp) => {
-                let st = store.set_sync_state(false, false, Some(format!("HTTP {} при синхронизации", resp.status())));
-                let _ = app.emit("sync-status", &st);
+                let st = store.set_sync_state(
+                    false,
+                    false,
+                    Some(format!("HTTP {} при синхронизации", resp.status())),
+                );
+                if profiles.is_current(&active) {
+                    let _ = app.emit("sync-status", serde_json::json!({"profile_id": active.info.as_ref().map(|p| &p.id), "status": &st}));
+                }
                 st
             }
             Err(_) => {
@@ -150,44 +201,93 @@ impl SyncHandle {
                     false,
                     Some("Потеряна связь при синхронизации".to_string()),
                 );
-                let _ = app.emit("sync-status", &st);
+                if profiles.is_current(&active) {
+                    let _ = app.emit("sync-status", serde_json::json!({"profile_id": active.info.as_ref().map(|p| &p.id), "status": &st}));
+                }
                 st
             }
         }
     }
 }
 
-pub fn spawn_sync_worker(app: AppHandle, store: Arc<LocalStore>, handle: SyncHandle) {
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        profiles::{ActiveProfile, ProfileInfo},
+        store::LocalStore,
+    };
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn identity_check_rejects_old_servers_other_profiles_and_redirects() {
+        for (status, body, accepted) in [
+            (200, r#"{"ok":true,"user":{"id":"owner"}}"#, true),
+            (200, r#"{"ok":true,"user":{"id":"other"}}"#, false),
+            (200, r#"{"ok":true}"#, false),
+            (404, "not found", false),
+            (302, "", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut raw = Vec::new();
+                while !raw.windows(4).any(|part| part == b"\r\n\r\n") {
+                    let mut buffer = [0; 1024];
+                    let n = stream.read(&mut buffer).unwrap();
+                    assert!(n > 0);
+                    raw.extend_from_slice(&buffer[..n]);
+                }
+                let request = String::from_utf8(raw).unwrap();
+                assert!(request.starts_with("GET /api/profiles/current HTTP/1.1"));
+                assert!(request
+                    .to_lowercase()
+                    .contains("authorization: bearer private-key"));
+                write!(stream, "HTTP/1.1 {status} Test\r\nLocation: http://127.0.0.1:1/redirect\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let dir =
+                std::env::temp_dir().join(format!("delugi_identity_{}", uuid::Uuid::new_v4()));
+            let active = ActiveProfile {
+                info: Some(ProfileInfo {
+                    id: "owner".into(),
+                    name: "Тест".into(),
+                    server_url: url,
+                }),
+                token: "private-key".into(),
+                store: Arc::new(LocalStore::open(dir.join("store.json"))),
+            };
+            assert_eq!(
+                SyncHandle::new().verify_profile(&active).await.is_ok(),
+                accepted
+            );
+            server.join().unwrap();
+            if dir.exists() {
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+}
+
+pub fn spawn_sync_worker(app: AppHandle, profiles: Arc<ProfileManager>, handle: SyncHandle) {
     tauri::async_runtime::spawn(async move {
         // Небольшая пауза при старте, чтобы UI успел подписаться на события
         tokio::time::sleep(Duration::from_millis(600)).await;
-        let mut failed_streak: u32 = 0;
-        let mut last_discovery = Instant::now() - Duration::from_secs(60);
-
         loop {
-            let st = handle.sync_once(&app, &store).await;
-            if st.online {
-                failed_streak = 0;
-            } else {
-                failed_streak = failed_streak.saturating_add(1);
-                // Если сервер не отвечает — раз в 30 сек пробуем найти его в локальной сети по UDP
-                if failed_streak >= 2 && last_discovery.elapsed() >= Duration::from_secs(30) {
-                    last_discovery = Instant::now();
-                    if let Ok(Some(found)) = tokio::task::spawn_blocking(crate::discovery::discover_server).await {
-                        let mut settings = store.get_settings();
-                        if settings.server_url != found.url {
-                            settings.server_url = found.url;
-                            if store.update_settings(settings).is_ok() {
-                                let _ = app.emit("data-updated", store.snapshot());
-                                handle.sync_once(&app, &store).await;
-                                failed_streak = 0;
-                            }
-                        }
-                    }
-                }
-            }
-
-            let interval = store.get_settings().poll_interval_sec.clamp(2, 120);
+            handle.sync_once(&app, &profiles).await;
+            // Адрес принадлежит профилю: автопоиск не должен отправить его ключ другому серверу.
+            let interval = profiles
+                .active()
+                .store
+                .get_settings()
+                .poll_interval_sec
+                .clamp(2, 120);
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(interval)) => {},
                 _ = handle.notify.notified() => {

@@ -14,6 +14,8 @@ import time
 from typing import Any
 import uuid
 
+from .agent_messages import AgentInbox, empty_screen, migrate_messages
+
 from .config import (
     DEVICE_ONLINE_TIMEOUT_SECONDS,
     MAX_LOGS,
@@ -247,33 +249,9 @@ def default_state() -> dict[str, Any]:
             "units": "C",
         },
         "totp_auto_hide_sec": 60,
-        "agent_screen": {
-            "title": "MCP ЭКРАН",
-            "subtitle": "Управление из вашей IDE через /mcp",
-            "source": "MCP",
-            "blocks": [
-                {
-                    "type": "metrics",
-                    "items": [
-                        {"label": "ЭНДПОИНТ", "value": "/mcp"},
-                        {"label": "ИНСТРУМЕНТЫ", "value": "17"},
-                        {"label": "РЕСУРСЫ", "value": "3"},
-                    ],
-                },
-                {
-                    "type": "list",
-                    "title": "Что можно вывести сюда",
-                    "items": [
-                        "Сводку по погоде и задачам из IDE",
-                        "Статус сборок, тестов или деплоя",
-                        "Таблицу, чек-лист или текстовую заметку",
-                    ],
-                },
-            ],
-            "footer_note": "Подключите http://127.0.0.1:8090/mcp к вашей IDE",
-            "updated_at": _now_iso(),
-            "expires_at": None,
-        },
+        "agent_screen": empty_screen(),
+        "agent_messages": [],
+        "agent_revision": 0,
         "mcp_settings": {
             "allow_2fa_codes": False,
         },
@@ -387,6 +365,7 @@ class Storage:
         if not isinstance(raw.get("agent_screen"), dict):
             raw["agent_screen"] = deepcopy(default_state()["agent_screen"])
             changed = True
+        changed = migrate_messages(raw) or changed
         old_ai = raw.pop("ai_config", None)
         if old_ai is not None:
             changed = True
@@ -438,6 +417,8 @@ class Storage:
                     raw = json.loads(self.state_file.read_text(encoding="utf-8"))
                     merged = default_state()
                     merged.update(raw)
+                    if "agent_messages" not in raw:
+                        merged.pop("agent_messages", None)
                     migrated = self._migrate_state_unlocked(merged)
                     self._state = merged
                     if migrated:
@@ -505,6 +486,8 @@ class Storage:
 
             if keep_previous and target != current and current not in TRANSIENT_MODES:
                 self._state["previous_mode"] = current
+            if target == "agent":
+                AgentInbox(self._state).enter(time.time())
             self._state["active_mode"] = target
             self._state["mode_changed_at"] = time.time()
             self._state["refresh_nonce"] = int(self._state.get("refresh_nonce", 0)) + 1
@@ -998,85 +981,38 @@ class Storage:
             return deepcopy(self._state.get("agent_screen") or default_state()["agent_screen"])
 
     def set_agent_screen(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Валидирует и сохраняет содержимое 5-го экрана «Агент»."""
-        title = str(payload.get("title") or "АГЕНТ TRMNL").strip()[:48] or "АГЕНТ TRMNL"
-        subtitle = str(payload.get("subtitle") or "").strip()[:96]
-        source = str(payload.get("source") or "MCP").strip()[:16] or "MCP"
-        footer_note = str(payload.get("footer_note") or "").strip()[:100]
-
-        raw_blocks = payload.get("blocks")
-        blocks: list[dict[str, Any]] = []
-        if isinstance(raw_blocks, list):
-            for blk in raw_blocks[:6]:
-                if not isinstance(blk, dict):
-                    continue
-                btype = str(blk.get("type") or "text").strip().lower()
-                btitle = str(blk.get("title") or "").strip()[:48]
-                if btype == "metrics":
-                    items = []
-                    for it in (blk.get("items") or [])[:4]:
-                        if isinstance(it, dict):
-                            items.append(
-                                {
-                                    "label": str(it.get("label") or "").strip()[:24],
-                                    "value": str(it.get("value") or "").strip()[:20],
-                                }
-                            )
-                    if items:
-                        blocks.append({"type": "metrics", "title": btitle, "items": items})
-                elif btype in ("list", "checklist"):
-                    items = []
-                    for it in (blk.get("items") or [])[:8]:
-                        if btype == "checklist" and isinstance(it, dict):
-                            items.append(
-                                {
-                                    "text": str(it.get("text") or "").strip()[:96],
-                                    "done": bool(it.get("done", False)),
-                                }
-                            )
-                        else:
-                            txt = str(it.get("text") if isinstance(it, dict) else it).strip()[:96]
-                            if txt:
-                                items.append({"text": txt, "done": bool(it.get("done", False))} if btype == "checklist" else txt)
-                    if items:
-                        blocks.append({"type": btype, "title": btitle, "items": items})
-                elif btype == "table":
-                    headers = [str(h)[:24] for h in (blk.get("headers") or [])[:4]]
-                    rows = []
-                    for row in (blk.get("rows") or [])[:6]:
-                        if isinstance(row, list):
-                            rows.append([str(c)[:32] for c in row[:4]])
-                    if headers or rows:
-                        blocks.append({"type": "table", "title": btitle, "headers": headers, "rows": rows})
-                else:
-                    text = str(blk.get("text") or "").strip()[:600]
-                    if text:
-                        blocks.append({"type": "text", "title": btitle, "text": text})
-
-        ttl_raw = payload.get("ttl_sec")
-        expires_at: float | None = None
-        if ttl_raw is not None and str(ttl_raw).strip() != "":
-            try:
-                ttl_sec = int(ttl_raw)
-                if ttl_sec > 0:
-                    expires_at = time.time() + min(ttl_sec, 86400)
-            except (TypeError, ValueError):
-                expires_at = None
-
-        screen = {
-            "title": title,
-            "subtitle": subtitle,
-            "source": source,
-            "blocks": blocks,
-            "footer_note": footer_note,
-            "updated_at": _now_iso(),
-            "expires_at": expires_at,
-        }
+        """Совместимый вход: каждое сообщение добавляется в очередь."""
         with self._lock:
-            self._state["agent_screen"] = screen
-            self._state["refresh_nonce"] = int(self._state.get("refresh_nonce", 0)) + 1
+            message = AgentInbox(self._state).enqueue(payload, time.time())
             self._save_unlocked()
-        return deepcopy(screen)
+            return message
+
+    def get_agent_messages(self, offset: int = 0, limit: int = 20) -> dict[str, Any]:
+        with self._lock:
+            return AgentInbox(self._state).view(offset, limit)
+
+    def get_agent_message(self, message_id: str) -> dict[str, Any]:
+        with self._lock:
+            return deepcopy(AgentInbox(self._state).find(message_id))
+
+    def advance_agent_messages(self, now_ts: float) -> bool:
+        with self._lock:
+            changed = AgentInbox(self._state).expire(now_ts, self._state["active_mode"] == "agent")
+            if changed:
+                self._save_unlocked()
+            return changed
+
+    def act_on_agent_message(self, message_id: str, action: str) -> dict[str, Any]:
+        with self._lock:
+            inbox = AgentInbox(self._state)
+            if action == "acknowledge":
+                result = inbox.acknowledge(message_id, time.time())
+            elif action == "show":
+                result = inbox.show(message_id, time.time())
+            else:
+                raise ValueError("Неизвестное действие с сообщением")
+            self._save_unlocked()
+            return result
 
     # --- Настройки MCP ---
     def get_mcp_settings(self) -> dict[str, Any]:
@@ -1118,6 +1054,14 @@ class Storage:
             if payload.get("firmware"):
                 self._device["firmware_version"] = str(payload["firmware"])
             self._device["is_simulator"] = bool(payload.get("simulator", False))
+            self._device["partial_updates_enabled"] = payload.get("partial_updates_enabled") is True
+            focus_interval = payload.get("focus_refresh_interval_sec")
+            self._device["focus_refresh_interval_sec"] = focus_interval if type(focus_interval) is int and focus_interval in (5, 10, 15, 30, 60) else 5
+            clean_interval = payload.get("full_refresh_interval_sec")
+            self._device["full_refresh_interval_sec"] = clean_interval if type(clean_interval) is int and 60 <= clean_interval <= 3600 and clean_interval % 60 == 0 else None
+            self._device["cleanup_pending"] = payload.get("cleanup_pending") is True
+            seconds_left = payload.get("cleanup_in_sec")
+            self._device["cleanup_in_sec"] = seconds_left if type(seconds_left) is int and 0 <= seconds_left <= 3600 else 0
             self._device["last_seen"] = _now_iso()
             self._device["last_seen_ts"] = now_ts
             return self.get_device_status()

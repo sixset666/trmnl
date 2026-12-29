@@ -21,7 +21,7 @@ DEFAULT_PORT = 8090
 DISCOVERY_UDP_PORT = 41890
 
 # Версия приложения / сервера
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
 # Допустимые режимы экрана
 MODES = ("todo", "weather", "2fa", "dashboard", "agent", "focus")
@@ -30,7 +30,7 @@ MODE_LABELS = {
     "weather": "Погода",
     "2fa": "2FA",
     "dashboard": "Обзор",
-    "agent": "MCP",
+    "agent": "Агент",
     "focus": "Фокус",
 }
 
@@ -48,7 +48,7 @@ HOTKEY_LIST = [
     {"combo": "Ctrl+Alt+2", "action": "weather", "label": "Экран «Погода»"},
     {"combo": "Ctrl+Alt+3", "action": "2fa", "label": "Экран «2FA»"},
     {"combo": "Ctrl+Alt+4", "action": "dashboard", "label": "Экран «Обзор»"},
-    {"combo": "Ctrl+Alt+5", "action": "agent", "label": "Экран «MCP»"},
+    {"combo": "Ctrl+Alt+5", "action": "agent", "label": "Экран «Агент»"},
     {"combo": "Ctrl+Alt+6", "action": "focus", "label": "Экран «Фокус» (25/5)"},
     {"combo": "Ctrl+Alt+→", "action": "next", "label": "Следующий экран"},
     {"combo": "Ctrl+Alt+←", "action": "prev", "label": "Предыдущий экран"},

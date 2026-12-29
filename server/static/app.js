@@ -1,5 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
+  const profileId = document.documentElement.dataset.profileId;
 
   let currentState = null;
   let totpTickTimer = null;
@@ -16,11 +17,13 @@
 
   async function api(url, options = {}) {
     const opts = {
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Profile-ID": profileId },
       ...options,
     };
     const resp = await fetch(url, opts);
+    if (resp.status === 401) { window.location.replace("/login"); throw new Error("Выберите профиль"); }
     const data = await resp.json().catch(() => ({}));
+    if (data.code === "profile_changed") { window.location.replace("/login"); throw new Error(data.error); }
     if (!resp.ok || data.ok === false) {
       throw new Error(data.error || `HTTP ${resp.status}`);
     }
@@ -36,7 +39,7 @@
 
   function reloadFrame(hash, refreshMode = "partial", animate = true) {
     const img = $("einkFrame");
-    const url = `/api/device/frame.png?h=${encodeURIComponent(hash || "")}&t=${Date.now()}`;
+    const url = `/api/device/frame.png?profile_id=${encodeURIComponent(profileId)}&h=${encodeURIComponent(hash || "")}&t=${Date.now()}`;
     if (animate && hash && hash !== lastFrameHash) {
       flashEink(refreshMode);
     }
@@ -404,6 +407,7 @@
       render2FA(state);
       renderDevice(state.device);
       renderMcpSettings(state);
+      window.dispatchEvent(new CustomEvent("trmnl:state", { detail: { agentRevision: state.agent_revision } }));
       renderLogs(state.logs || []);
       if (reloadImg || state.frame_hash !== lastFrameHash) {
         reloadFrame(state.frame_hash, state.refresh_mode, reloadImg && lastFrameHash !== null);
@@ -674,7 +678,7 @@
         await api("/api/agent/screen", {
           method: "POST",
           body: JSON.stringify({
-            title: "MCP ЭКРАН",
+            title: "АГЕНТ",
             subtitle: `Тест вывода из IDE • ${st.weather?.city || "Москва"}`,
             source: "MCP TEST",
             ttl_sec: 120,
@@ -699,7 +703,7 @@
             footer_note: "Подключите IDE к /mcp и вызывайте push_agent_screen",
           }),
         });
-        showToast("Тест выведен на экран [5] MCP");
+        showToast("Тест добавлен в очередь «Агент»");
       } catch (err) {
         showToast(err.message, true);
       }
@@ -962,7 +966,7 @@
 
   function setupSSE() {
     const badge = $("sseBadge");
-    const es = new EventSource("/api/events");
+    const es = new EventSource(`/api/events?profile_id=${encodeURIComponent(profileId)}`);
 
     es.onopen = () => {
       badge.className = "pill pill-ok";

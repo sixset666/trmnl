@@ -563,6 +563,31 @@ select:focus {
   margin: 6px 0 0;
 }
 
+.display-settings summary { cursor: pointer; font-weight: 700; }
+.display-settings fieldset { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; }
+.display-settings label { display: block; margin: 12px 0 6px; font-weight: 600; }
+.display-settings select, .display-settings input { width: 100%; box-sizing: border-box; }
+.display-settings-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.display-settings-actions .btn { flex: 1 1 140px; }
+.display-settings .settings-error { color: #b42318; }
+
+.tabs.tabs-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tabs.tabs-6 .tab { min-width: 0; padding: 10px 5px; }
+.agent-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.agent-toolbar .btn { flex: 1 1 120px; white-space: normal; }
+.agent-compose summary { cursor: pointer; font-weight: 700; }
+.agent-compose label { display: block; margin: 12px 0 5px; font-weight: 600; }
+.agent-compose input, .agent-compose textarea, .agent-compose select { width: 100%; box-sizing: border-box; }
+.agent-compose button { margin-top: 12px; }
+.agent-message { margin: 8px 0; padding: 12px; border: 1px solid #d5dce6; border-radius: 10px; background: #fff; overflow-wrap: anywhere; }
+.agent-message summary { cursor: pointer; font-weight: 650; }
+.agent-message-meta { margin: 7px 0; font-size: 12px; color: #536276; }
+.agent-message-content { white-space: pre-wrap; font: inherit; font-size: 13px; line-height: 1.5; margin: 10px 0; }
+.agent-message[data-priority="urgent"] { border-left: 4px solid #9d2b21; }
+.agent-message[data-priority="high"] { border-left: 4px solid #8a641a; }
+.agent-empty { color: #657487; padding: 10px 0; font-size: 13px; }
+#agentMessageStatus[data-error="true"] { color: #b42318; }
+
 .weather-summary {
   margin-top: 12px;
   border: 1px solid var(--border);

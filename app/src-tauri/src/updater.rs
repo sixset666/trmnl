@@ -109,10 +109,25 @@ async fn check_via_github_direct(
         .map_err(|e| format!("Ошибка JSON GitHub API: {e}"))?;
 
     let tag = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
-    let latest_version = tag.trim().trim_start_matches(|c| c == 'v' || c == 'V').to_string();
-    let release_name = json.get("name").and_then(|v| v.as_str()).unwrap_or(tag).to_string();
-    let notes = json.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let html_url = json.get("html_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let latest_version = tag
+        .trim()
+        .trim_start_matches(|c| c == 'v' || c == 'V')
+        .to_string();
+    let release_name = json
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(tag)
+        .to_string();
+    let notes = json
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let html_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let assets = json
         .get("assets")
         .and_then(|v| v.as_array())
@@ -122,7 +137,10 @@ async fn check_via_github_direct(
     let chosen = select_platform_asset(assets, suffix);
     let (asset_name, asset_size, download_url, use_auth_header) = match chosen {
         Some(a) => {
-            let name = a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let name = a
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             let size = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
             let dl = if has_token {
                 a.get("url").and_then(|v| v.as_str()).map(|s| s.to_string())
@@ -156,11 +174,13 @@ async fn check_via_server_proxy(
     server_url: &str,
     repo: &str,
     suffix: &str,
+    profile_token: &str,
 ) -> Result<UpdateInfo, String> {
     let base = server_url.trim().trim_end_matches('/');
     let url = format!("{base}/api/updates/latest?repo={repo}");
     let resp = client
         .get(&url)
+        .bearer_auth(profile_token)
         .timeout(Duration::from_secs(10))
         .send()
         .await
@@ -180,10 +200,26 @@ async fn check_via_server_proxy(
         return Err(msg.to_string());
     }
 
-    let latest_version = json.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let release_name = json.get("name").and_then(|v| v.as_str()).unwrap_or(&latest_version).to_string();
-    let notes = json.get("notes").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let html_url = json.get("html_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let latest_version = json
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let release_name = json
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&latest_version)
+        .to_string();
+    let notes = json
+        .get("notes")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let html_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let assets = json
         .get("assets")
         .and_then(|v| v.as_array())
@@ -193,13 +229,18 @@ async fn check_via_server_proxy(
     let chosen = select_platform_asset(assets, suffix);
     let (asset_name, asset_size, download_url) = match chosen {
         Some(a) => {
-            let name = a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let name = a
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             let size = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
             let proxy_rel = a.get("proxy_url").and_then(|v| v.as_str()).unwrap_or("");
             let dl = if !proxy_rel.is_empty() {
                 Some(format!("{base}{proxy_rel}?repo={repo}"))
             } else {
-                a.get("download_url").and_then(|v| v.as_str()).map(|s| s.to_string())
+                a.get("download_url")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
             };
             (name, size, dl)
         }
@@ -224,16 +265,18 @@ async fn check_via_server_proxy(
 pub async fn check_for_update(
     client: &reqwest::Client,
     settings: &AppSettings,
+    profile_token: &str,
 ) -> Result<UpdateInfo, String> {
     let repo = normalized_repo(settings);
     let suffix = platform_asset_suffix();
 
-    let first_err = match check_via_github_direct(client, &repo, &settings.github_token, suffix).await {
-        Ok(info) => return Ok(info),
-        Err(e) => e,
-    };
+    let first_err =
+        match check_via_github_direct(client, &repo, &settings.github_token, suffix).await {
+            Ok(info) => return Ok(info),
+            Err(e) => e,
+        };
 
-    match check_via_server_proxy(client, &settings.server_url, &repo, suffix).await {
+    match check_via_server_proxy(client, &settings.server_url, &repo, suffix, profile_token).await {
         Ok(info) => Ok(info),
         Err(e2) => Err(format!("Обновления недоступны ({first_err} | {e2})")),
     }
@@ -244,18 +287,31 @@ pub async fn download_and_install_update(
     client: &reqwest::Client,
     settings: &AppSettings,
     info: &UpdateInfo,
+    profile_token: &str,
 ) -> Result<UpdateInstallResult, String> {
     let url = info
         .download_url
         .as_deref()
         .ok_or_else(|| "В релизе не найден файл для этой платформы".to_string())?;
 
-    let mut req = client
-        .get(url)
-        .header("Accept", "application/octet-stream")
-        .header("User-Agent", "Delugi-App")
-        .timeout(Duration::from_secs(180));
-    if info.use_auth_header && !settings.github_token.trim().is_empty() {
+    let download = reqwest::Url::parse(url).map_err(|_| "Неверный адрес обновления")?;
+    let server = reqwest::Url::parse(&settings.server_url).map_err(|_| "Неверный адрес сервера")?;
+    let from_profile_server =
+        download.origin() == server.origin() && download.path().starts_with("/api/updates/asset/");
+    // Переходы GitHub на хранилище релизов не должны нести ключ профиля.
+    let external_client = reqwest::Client::new();
+    let mut req = if from_profile_server {
+        client
+    } else {
+        &external_client
+    }
+    .get(url)
+    .header("Accept", "application/octet-stream")
+    .header("User-Agent", "Delugi-App")
+    .timeout(Duration::from_secs(180));
+    if from_profile_server {
+        req = req.bearer_auth(profile_token);
+    } else if info.use_auth_header && !settings.github_token.trim().is_empty() {
         req = req.bearer_auth(settings.github_token.trim());
     }
 
@@ -264,7 +320,10 @@ pub async fn download_and_install_update(
         .await
         .map_err(|e| format!("Ошибка скачивания обновления: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("Сервер вернул HTTP {} при скачивании", resp.status()));
+        return Err(format!(
+            "Сервер вернул HTTP {} при скачивании",
+            resp.status()
+        ));
     }
     let bytes = resp
         .bytes()

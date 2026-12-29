@@ -28,7 +28,11 @@ fn default_persisted() -> PersistedData {
     let ts = now_ms();
     let settings = AppSettings::default();
     PersistedData {
-        client_id: format!("{}-{}", settings.device_name, &Uuid::new_v4().to_string()[..8]),
+        client_id: format!(
+            "{}-{}",
+            settings.device_name,
+            &Uuid::new_v4().to_string()[..8]
+        ),
         settings,
         lists: default_lists(ts),
         todos: Vec::new(),
@@ -81,7 +85,12 @@ pub fn build_stats_summary(raw: &UserStats, todos: &[TodoItem], today: NaiveDate
                     .unwrap_or(false)
         })
         .count() as u64;
-    if completed_today == 0 && raw.completed_dates.iter().any(|d| d.starts_with(&today_str)) {
+    if completed_today == 0
+        && raw
+            .completed_dates
+            .iter()
+            .any(|d| d.starts_with(&today_str))
+    {
         completed_today = 1;
     }
 
@@ -155,7 +164,8 @@ impl LocalStore {
 
     fn save_data(&self, data: &PersistedData) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку данных: {e}"))?;
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Не удалось создать папку данных: {e}"))?;
         }
         let tmp = self.path.with_extension("json.tmp");
         let serialized = serde_json::to_string_pretty(data)
@@ -184,6 +194,7 @@ impl LocalStore {
         let focus = self.focus.lock().unwrap().clone();
 
         AppSnapshot {
+            profile: None,
             client_id: data.client_id.clone(),
             settings: data.settings.clone(),
             lists,
@@ -211,7 +222,12 @@ impl LocalStore {
         st
     }
 
-    pub fn set_sync_state(&self, online: bool, syncing: bool, last_error: Option<String>) -> SyncStatus {
+    pub fn set_sync_state(
+        &self,
+        online: bool,
+        syncing: bool,
+        last_error: Option<String>,
+    ) -> SyncStatus {
         let pending = {
             let data = self.data.lock().unwrap();
             count_pending(&data)
@@ -230,11 +246,14 @@ impl LocalStore {
     }
 
     pub fn update_settings(&self, mut settings: AppSettings) -> Result<AppSettings, String> {
+        crate::hotkeys::validate(&settings)?;
         settings.server_url = settings.server_url.trim().trim_end_matches('/').to_string();
         if settings.server_url.is_empty() {
             return Err("Укажите адрес сервера (например http://192.168.1.50:8090)".to_string());
         }
-        if !settings.server_url.starts_with("http://") && !settings.server_url.starts_with("https://") {
+        if !settings.server_url.starts_with("http://")
+            && !settings.server_url.starts_with("https://")
+        {
             settings.server_url = format!("http://{}", settings.server_url);
         }
         settings.poll_interval_sec = settings.poll_interval_sec.clamp(2, 120);
@@ -321,11 +340,19 @@ impl LocalStore {
             note: input.note.unwrap_or_default(),
             done: false,
             important,
-            priority: if important { "high".to_string() } else { "normal".to_string() },
+            priority: if important {
+                "high".to_string()
+            } else {
+                "normal".to_string()
+            },
             my_day: input.my_day.unwrap_or(true),
             due_date: input.due_date.and_then(|d| {
                 let s = d.trim().to_string();
-                if s.is_empty() { None } else { Some(s.chars().take(10).collect()) }
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(s.chars().take(10).collect())
+                }
             }),
             steps: Vec::new(),
             created_at: now_iso(),
@@ -371,7 +398,11 @@ impl LocalStore {
         }
         if let Some(important) = input.important {
             target.important = important;
-            target.priority = if important { "high".to_string() } else { "normal".to_string() };
+            target.priority = if important {
+                "high".to_string()
+            } else {
+                "normal".to_string()
+            };
         }
         if let Some(my_day) = input.my_day {
             target.my_day = my_day;
@@ -402,7 +433,12 @@ impl LocalStore {
             let today = Local::now().date_naive();
             let today_str = today.format("%Y-%m-%d").to_string();
             data.stats.total_completed = data.stats.total_completed.saturating_add(1);
-            if !data.stats.completed_dates.iter().any(|d| d.starts_with(&today_str)) {
+            if !data
+                .stats
+                .completed_dates
+                .iter()
+                .any(|d| d.starts_with(&today_str))
+            {
                 data.stats.completed_dates.push(today_str);
                 data.stats.completed_dates.sort();
                 if data.stats.completed_dates.len() > 365 {
@@ -437,13 +473,41 @@ impl LocalStore {
     /// Возвращает снимок несинхронизированных записей и их версий updated_at.
     pub fn collect_pending_payload(
         &self,
-    ) -> (String, Vec<TodoItem>, Vec<TodoList>, HashMap<String, i64>, HashMap<String, i64>) {
+    ) -> (
+        String,
+        Vec<TodoItem>,
+        Vec<TodoList>,
+        HashMap<String, i64>,
+        HashMap<String, i64>,
+    ) {
         let data = self.data.lock().unwrap();
-        let pending_todos: Vec<TodoItem> = data.todos.iter().filter(|t| t.pending_sync).cloned().collect();
-        let pending_lists: Vec<TodoList> = data.lists.iter().filter(|l| l.pending_sync).cloned().collect();
-        let todo_versions = pending_todos.iter().map(|t| (t.id.clone(), t.updated_at)).collect();
-        let list_versions = pending_lists.iter().map(|l| (l.id.clone(), l.updated_at)).collect();
-        (data.client_id.clone(), pending_todos, pending_lists, todo_versions, list_versions)
+        let pending_todos: Vec<TodoItem> = data
+            .todos
+            .iter()
+            .filter(|t| t.pending_sync)
+            .cloned()
+            .collect();
+        let pending_lists: Vec<TodoList> = data
+            .lists
+            .iter()
+            .filter(|l| l.pending_sync)
+            .cloned()
+            .collect();
+        let todo_versions = pending_todos
+            .iter()
+            .map(|t| (t.id.clone(), t.updated_at))
+            .collect();
+        let list_versions = pending_lists
+            .iter()
+            .map(|l| (l.id.clone(), l.updated_at))
+            .collect();
+        (
+            data.client_id.clone(),
+            pending_todos,
+            pending_lists,
+            todo_versions,
+            list_versions,
+        )
     }
 
     /// Применяет ответ /api/sync с защитой от перезаписи локальных правок, сделанных во время запроса.
@@ -589,7 +653,11 @@ impl LocalStore {
             }
             *cur_focus = srv_focus;
         }
-        data.last_sync_ms = Some(if resp.server_time_ms > 0 { resp.server_time_ms } else { now_ms() });
+        data.last_sync_ms = Some(if resp.server_time_ms > 0 {
+            resp.server_time_ms
+        } else {
+            now_ms()
+        });
 
         self.save_data(&data)?;
         Ok(changed)
@@ -672,6 +740,7 @@ mod tests {
 
         let resp = SyncResponse {
             ok: true,
+            profile_id: None,
             server_time_ms: now_ms(),
             todos: vec![local.clone(), remote_only],
             lists: vec![],
@@ -719,6 +788,7 @@ mod tests {
 
         let resp = SyncResponse {
             ok: true,
+            profile_id: None,
             server_time_ms: now_ms(),
             todos: vec![t], // старая версия
             lists: vec![],
@@ -790,7 +860,11 @@ mod tests {
         // Проверяем порог следующего ранга
         let mut raw = UserStats {
             total_completed: 52,
-            completed_dates: vec!["2026-12-21".into(), "2026-12-22".into(), "2026-12-23".into()],
+            completed_dates: vec![
+                "2026-12-21".into(),
+                "2026-12-22".into(),
+                "2026-12-23".into(),
+            ],
             best_streak: 2,
         };
         let d = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();

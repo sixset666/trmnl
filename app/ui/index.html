@@ -309,28 +309,63 @@
         <button class="icon-btn" id="btnCloseSettings" aria-label="Закрыть">✕</button>
       </div>
       <div class="modal-body">
+        <div class="settings-section-title">Мой профиль</div>
+        <div id="currentProfileLabel"></div>
+        <button type="button" class="btn-secondary" id="btnProfiles">Выбрать другой профиль</button>
+        <details>
+          <summary>Подключить мой экран или другой компьютер</summary>
+          <p class="field-hint">Ключ профиля даёт доступ к вашим данным. Используйте его только на своих устройствах.</p>
+          <button type="button" class="btn-secondary" id="btnProfileKeys">Показать ключи подключения</button>
+          <div id="profileKeys" hidden>
+            <div class="field"><label for="profileTransferKey">Ключ профиля для другого ПК / телефона</label><input id="profileTransferKey" readonly /></div>
+            <div class="field"><label for="profileDeviceKey">Ключ моего экрана</label><input id="profileDeviceKey" readonly /></div>
+            <p class="field-hint">На экране с новой прошивкой откройте http://IP-экрана/account и укажите адрес сервера и ключ экрана.</p>
+          </div>
+        </details>
+        <div class="settings-divider"></div>
         <div class="settings-section-title">Экран TRMNL</div>
         <div class="update-box">
           <div class="update-status-line" id="connStatusLine">Статус: проверка…</div>
-          <button type="button" class="btn-primary" id="btnDiscoverServer">Найти экран в Wi-Fi</button>
-          <div class="field-hint" id="testConnResult">Ищет запущенный сервер TRMNL в вашей локальной сети автоматически.</div>
+          <button type="button" class="btn-primary" id="btnDiscoverServer">Проверить связь с сервером</button>
+          <div class="field-hint" id="testConnResult">Подключение к серверу выбранного профиля.</div>
         </div>
 
         <details class="manual-server-details">
-          <summary>Ввести адрес вручную</summary>
+          <summary>Адрес сервера профиля</summary>
           <form id="settingsForm" class="field" style="margin-top: 10px;">
             <div class="field-row">
-              <input id="setServerUrl" type="text" placeholder="http://192.168.100.64:8090" required />
-              <button type="submit" class="btn-secondary" id="btnSaveServer">Подключить</button>
+              <input id="setServerUrl" type="text" readonly placeholder="http://192.168.100.64:8090" required />
+              <button type="submit" class="btn-secondary" id="btnSaveServer">Проверить</button>
             </div>
           </form>
         </details>
 
         <div class="settings-divider"></div>
+        <section id="hotkeysSection" hidden aria-labelledby="hotkeysTitle">
+          <div class="settings-section-title" id="hotkeysTitle">Горячие клавиши TRMNL</div>
+          <label class="hotkeys-toggle"><input type="checkbox" id="setHotkeysEnabled" /> Управлять экраном из любого приложения</label>
+          <p class="field-hint">Работает в Windows, пока «Делюги» открыты или свёрнуты. Нужен доступ к выбранному серверу TRMNL.</p>
+          <div class="field">
+            <label for="setHotkeysShift">Заполнить стандартные сочетания</label>
+            <select id="setHotkeysShift">
+              <option value="false">Ctrl + Alt</option>
+              <option value="true">Ctrl + Alt + Shift</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <button type="button" class="btn-primary" id="btnSaveHotkeys">Применить</button>
+            <button type="button" class="btn-secondary" id="btnRetryHotkeys">Повторить регистрацию</button>
+          </div>
+          <p class="field-hint" id="hotkeysStatus" role="status" aria-live="polite"></p>
+          <div id="hotkeysList" class="hotkeys-list"></div>
+          <p class="field-hint">Нажмите поле действия и нужное сочетание с Ctrl, Alt или Win. «✕» убирает назначение. Привязки сохраняются для этого профиля на этом компьютере.</p>
+          <p class="field-hint">Цифры — в верхнем ряду. «Фокус» запускает таймер 25/5, если он ещё не активен. Стрелки только переключают страницы.</p>
+          <div class="settings-divider"></div>
+        </section>
         <div class="settings-section-title">Приложение и обновления</div>
 
         <div class="update-box">
-          <div class="update-status-line" id="updateStatusLine">Делюги v1.4.0</div>
+          <div class="update-status-line" id="updateStatusLine">Делюги v1.5.0</div>
           <div class="field-row">
             <button type="button" class="btn-secondary" id="btnCheckUpdate">Проверить обновления</button>
             <button type="button" class="btn-primary" id="btnInstallUpdate" style="display:none;">Установить</button>
@@ -340,6 +375,24 @@
     </div>
   </div>
 
+  <div class="modal-backdrop open" id="profilesModal">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="profilesTitle">
+      <div class="modal-head"><h2 id="profilesTitle">Выберите профиль</h2><button class="icon-btn" id="btnCloseProfiles" aria-label="Закрыть">✕</button></div>
+      <div class="modal-body">
+        <p class="field-hint">У каждого профиля свои задачи, экран и горячие клавиши. Сохранённый профиль можно выбрать без сети и без пароля.</p>
+        <div id="profilesList" class="profiles-list"></div>
+        <div class="settings-divider"></div>
+        <form id="profileForm"><button type="button" class="btn-secondary" id="btnFindProfileServer">Найти сервер в Wi-Fi</button>
+          <div class="field"><label for="profileServer">Адрес сервера</label><input id="profileServer" type="text" placeholder="http://192.168.100.64:8090" required /></div>
+          <div class="field"><label for="profileName">Название нового профиля</label><input id="profileName" maxlength="64" placeholder="Например, Александр" /></div>
+          <details><summary>Подключить существующий профиль</summary><div class="field"><label for="profileImportKey">Ключ профиля с другого устройства</label><input id="profileImportKey" type="password" autocomplete="off" /></div></details>
+          <p class="field-hint">Для нового профиля укажите название. Для существующего — его ключ из настроек другого устройства. Сервер должен быть доступен.</p>
+          <button type="submit" class="btn-primary" id="btnAddProfile">Подключить профиль</button>
+        </form>
+        <p class="field-hint" id="profileError" role="status" aria-live="polite"></p>
+      </div>
+    </div>
+  </div>
   <div class="toast" id="toast"></div>
   <script src="app.js"></script>
 </body>

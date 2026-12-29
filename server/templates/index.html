@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-profile-id="{{ profile_id }}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -17,6 +17,8 @@
       </div>
     </div>
     <div class="topbar-status">
+      <span class="pill pill-outline">{{ profile_name }}</span>
+      <a class="btn btn-secondary" href="/login">Выбрать профиль</a>
       <span id="statsBadge" class="pill pill-outline" title="Ранг и серия дней">LVL 1 • 0 дн.</span>
       <span id="sseBadge" class="pill pill-muted">SSE: подключение…</span>
       <span id="deviceBadge" class="pill pill-muted">ESP32: ожидание</span>
@@ -33,7 +35,7 @@
           <button class="btn-mode" data-mode="weather"><span class="kbd">2</span> Погода</button>
           <button class="btn-mode" data-mode="2fa"><span class="kbd">3</span> 2FA</button>
           <button class="btn-mode" data-mode="dashboard"><span class="kbd">4</span> Обзор</button>
-          <button class="btn-mode" data-mode="agent"><span class="kbd">5</span> MCP</button>
+          <button class="btn-mode" data-mode="agent"><span class="kbd">5</span> Агент</button>
           <button class="btn-mode" data-mode="focus"><span class="kbd">6</span> Фокус</button>
         </div>
         <div class="toolbar-actions">
@@ -48,7 +50,7 @@
           <div class="eink-viewport paper-tone" id="einkViewport">
             <img
               id="einkFrame"
-              src="/api/device/frame.png"
+              src="/api/device/frame.png?profile_id={{ profile_id }}"
               width="880"
               height="528"
               alt="TRMNL 7.5 3-Color E-Ink Screen"
@@ -71,12 +73,13 @@
 
     <!-- Правая зона: вкладки управления -->
     <aside class="panel-column">
-      <nav class="tabs tabs-5">
+      <nav class="tabs tabs-6">
         <button class="tab active" data-tab="todo">Задачи</button>
         <button class="tab" data-tab="weather">Погода</button>
         <button class="tab" data-tab="2fa">2FA</button>
+        <button class="tab" data-tab="agent">Агент</button>
         <button class="tab" data-tab="device">ESP32</button>
-        <button class="tab" data-tab="mcp">MCP</button>
+        <button class="tab" data-tab="mcp">Интеграции</button>
       </nav>
 
       <!-- Вкладка: Задачи -->
@@ -168,6 +171,36 @@
 
       <!-- Вкладка: ESP32 & HTTP -->
       <section class="tab-pane" id="tab-device">
+        <details class="settings-box display-settings" id="displaySettings">
+          <summary>Настройки экрана</summary>
+          <form id="displaySettingsForm">
+            <fieldset id="displaySettingsFields" disabled>
+              <label for="displayUpdateMode">Режим обновления</label>
+              <select id="displayUpdateMode">
+                <option value="partial">Частичное обновление</option>
+                <option value="full">Полное обновление</option>
+              </select>
+              <p class="hint-line" id="displayModeHint">При переключении страницы — полная очистка.</p>
+              <label for="displayCleanupMinutes">Полная очистка через, минут</label>
+              <input id="displayCleanupMinutes" type="number" min="1" max="60" step="1" value="5" required />
+              <p class="hint-line">Отсчёт начинается после изменения содержимого. Одни часы его не запускают.</p>
+              <label for="displayFocusSeconds">Обновлять таймер «Фокус» каждые</label>
+              <select id="displayFocusSeconds">
+                <option value="5">5 секунд</option>
+                <option value="10">10 секунд</option>
+                <option value="15">15 секунд</option>
+                <option value="30">30 секунд</option>
+                <option value="60">60 секунд</option>
+              </select>
+              <button type="submit" class="btn btn-primary btn-full">Сохранить на экране</button>
+            </fieldset>
+          </form>
+          <div class="display-settings-actions">
+            <button id="btnLoadDisplaySettings" type="button" class="btn btn-secondary">Прочитать с экрана</button>
+            <button id="btnDisplayClean" type="button" class="btn btn-secondary">Очистить сейчас</button>
+          </div>
+          <p id="displaySettingsStatus" class="hint-line" role="status" aria-live="polite">Откройте настройки для подключения к экрану.</p>
+        </details>
         <div class="device-card" id="deviceCard">
           <div class="kv"><span>Статус платы</span><strong id="devStatus">Ожидание</strong></div>
           <div class="kv"><span>IP / Push-порт</span><strong id="devIp">—</strong></div>
@@ -177,14 +210,14 @@
           <div class="kv"><span>Последний обмен</span><strong id="devSeen">—</strong></div>
         </div>
 
-        <div class="row" style="margin-top: 10px;">
+        <div class="row" style="margin-top: 10px; flex-wrap: wrap;">
           <button id="btnSimHeartbeat" class="btn btn-primary" style="flex:1;">Симулировать цикл ESP32</button>
-          <a href="/api/device/frame.bin" download="frame_880x528_3c.bin" class="btn btn-secondary">Скачать .bin (116 КБ)</a>
+          <a href="/api/device/frame.bin?profile_id={{ profile_id }}" download="frame_880x528_3c.bin" class="btn btn-secondary">Скачать .bin (116 КБ)</a>
         </div>
 
         <div class="api-endpoints">
           <div><code>POST /api/device/heartbeat</code> — телеметрия и проверка hash</div>
-          <div><code>GET  /api/device/frame.bin</code> — сырой 1-bit кадр (48 000 Б)</div>
+          <div><code>GET  /api/device/frame.bin</code> — два 1-bit слоя (116 160 Б)</div>
           <div><code>POST /api/device/event</code> — события с платы (кнопки/ошибки)</div>
           <div><code>POST http://&lt;ESP32_IP&gt;/refresh</code> — мгновенный push с ПК</div>
         </div>
@@ -193,12 +226,48 @@
         <div class="log-box" id="logBox"></div>
       </section>
 
-      <!-- Вкладка: MCP -->
+      <section class="tab-pane" id="tab-agent">
+        <div class="row agent-toolbar">
+          <button id="btnOpenAgent" type="button" class="btn btn-primary">Открыть экран «Агент»</button>
+          <button id="btnReloadAgent" type="button" class="btn btn-secondary">Обновить</button>
+        </div>
+        <p class="hint-line">Следующие сообщения идут по приоритету, затем по времени отправки. Открытая карточка остаётся до прочтения или окончания её срока показа.</p>
+        <div id="agentMessageStatus" class="hint-line" role="status" aria-live="polite"></div>
+        <details class="settings-box agent-compose">
+          <summary>Новое сообщение</summary>
+          <form id="agentMessageForm">
+            <label for="agentMessageTitle">Заголовок</label>
+            <input id="agentMessageTitle" required maxlength="48" />
+            <label for="agentMessageText">Текст</label>
+            <textarea id="agentMessageText" required maxlength="600" rows="3"></textarea>
+            <label for="agentMessagePriority">Приоритет</label>
+            <select id="agentMessagePriority">
+              <option value="normal">Обычный</option><option value="high">Важный</option><option value="urgent">Срочный</option>
+            </select>
+            <label for="agentMessageTtl">Время показа, секунд</label>
+            <input id="agentMessageTtl" type="number" min="0" max="86400" step="1" value="0" />
+            <div class="hint-line">0 — до нажатия «Прочитано». Отсчёт начинается при открытии карточки.</div>
+            <button type="submit" class="btn btn-primary btn-full">Добавить в очередь</button>
+          </form>
+        </details>
+        <h3 class="section-h">Текущая карточка</h3>
+        <div id="agentCurrent"></div>
+        <h3 class="section-h" id="agentQueueHeading">Очередь</h3>
+        <div id="agentQueue"></div>
+        <h3 class="section-h" id="agentHistoryHeading">История</h3>
+        <div id="agentHistory"></div>
+        <div class="agent-toolbar">
+          <button id="agentHistoryPrev" type="button" class="btn btn-secondary">← Новее</button>
+          <button id="agentHistoryNext" type="button" class="btn btn-secondary">Старее →</button>
+        </div>
+      </section>
+
+      <!-- Подключение MCP остаётся в настройках интеграций. -->
       <section class="tab-pane" id="tab-mcp">
         <div class="settings-box">
           <div class="row space-between">
             <span class="field-label">MCP-сервер для IDE</span>
-            <span id="mcpCounts" class="todo-meta-chip">17 tools • 3 res</span>
+            <span id="mcpCounts" class="todo-meta-chip">21 tools • 3 res</span>
           </div>
           <div style="margin-top: 6px; font-size: 12px;">
             Локально: <code>http://127.0.0.1:8090/mcp</code>
@@ -213,7 +282,7 @@
         </div>
 
         <button id="btnTestAgentScreen" type="button" class="btn btn-secondary btn-full" style="margin-top: 0; margin-bottom: 12px;">
-          Отправить тест на экран [5] MCP
+          Отправить тест в очередь «Агент»
         </button>
 
         <div class="settings-box">
@@ -296,5 +365,7 @@
   <div id="toast" class="toast"></div>
   <script src="/static/vendor/jsQR.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/display-settings.js"></script>
+  <script src="/static/agent-messages.js"></script>
 </body>
 </html>

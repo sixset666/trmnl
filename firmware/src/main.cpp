@@ -1,5 +1,5 @@
 /*
- * TRMNL 7.5" 3-Color E-Ink (FW 1.3.3) — тонкий клиент для
+ * TRMNL 7.5" 3-Color E-Ink (FW 1.3.10) — тонкий клиент для
  * Waveshare e-Paper ESP32 Driver Board Rev 3 + HINK-E075A07-A0 (880x528, Ч/Б/Красный, SSD1677).
  *
  * Формат /api/device/frame.bin:
@@ -20,6 +20,13 @@
 #include <GxEPD2_3C.h>
 
 #include "config.h"
+#include "frame_delta.h"
+
+// Старые локальные config.h содержат версию. Номер относится к коду, а не к Wi-Fi.
+#ifdef FW_VERSION
+  #undef FW_VERSION
+#endif
+#define FW_VERSION "1.4.0"
 
 #if OTA_ENABLED
   #include <ArduinoOTA.h>
@@ -41,8 +48,16 @@ static_assert(PLANE_BYTES % STRIP_COUNT == 0, "PLANE_BYTES must be divisible by 
 // Выбор драйвера 7.5" дисплея
 #if defined(PANEL_HINK_E075A07)
   // HINK-E075A07-A0 / GDEH075Z90 (880x528, Ч/Б/Красный, SSD1677)
-  GxEPD2_3C<GxEPD2_750c_Z90, GxEPD2_750c_Z90::HEIGHT / 8> display(
-      GxEPD2_750c_Z90(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
+  class Hink075Display : public GxEPD2_750c_Z90 {
+  public:
+    Hink075Display(int16_t cs, int16_t dc, int16_t rst, int16_t busy)
+        : GxEPD2_750c_Z90(cs, dc, rst, busy) {
+      // На этой панели штатный цикл измерен в ~30 с; лимит библиотеки 25 с мал.
+      _busy_timeout = 45000000;
+    }
+  };
+  GxEPD2_3C<Hink075Display, Hink075Display::HEIGHT / 8> display(
+      Hink075Display(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
   #define PANEL_IS_3COLOR 1
 #elif defined(PANEL_GDEY075T7)
   GxEPD2_BW<GxEPD2_750_GDEY075T7, GxEPD2_750_GDEY075T7::HEIGHT / 4> display(
@@ -54,6 +69,10 @@ static_assert(PLANE_BYTES % STRIP_COUNT == 0, "PLANE_BYTES must be divisible by 
   GxEPD2_BW<GxEPD2_750_T7, GxEPD2_750_T7::HEIGHT / 4> display(
       GxEPD2_750_T7(EPD_CS, EPD_DC, EPD_RST, EPD_BUSY));
 #endif
+
+static_assert(SCREEN_WIDTH == decltype(display.epd2)::WIDTH &&
+              SCREEN_HEIGHT == decltype(display.epd2)::HEIGHT,
+              "Размер кадра не совпадает с выбранным драйвером панели");
 
 // Выделенная шина HSPI для Waveshare e-Paper ESP32 Driver Board (SCK=13, MOSI=14, CS=15)
 static SPIClass epdSpi(HSPI);
@@ -69,6 +88,11 @@ WebServer localServer(DEVICE_HTTP_PORT);
 Preferences prefs;
 
 static String activeServerUrl = SERVER_URL;
+#ifndef DEVICE_TOKEN
+#define DEVICE_TOKEN ""
+#endif
+static String activeDeviceToken = DEVICE_TOKEN;
+static String activeProfileId = "";
 static String currentHash = "";
 static String currentMode = "";
 static String pendingRefreshMode = "full";
@@ -80,10 +104,14 @@ static uint32_t pollIntervalMs = POLL_INTERVAL_MS;
 static uint16_t partialCount = 0;
 static uint16_t failedHeartbeats = 0;
 static uint32_t lastDrawMs = 0;
+static uint32_t lastFrameWriteMs = 0;
+static uint32_t lastPanelRefreshMs = 0;
+// После оборванной загрузки буфер уже может отличаться от физического экрана.
+static bool frameBufferValid = false;
 
 #if defined(PANEL_IS_3COLOR)
 // Настройки быстрого Ч/Б режима для SSD1677 (Split-Phase LUT v4 — конфиг E1: ±13V, ~50+ Гц, анти-гостинг)
-static String fastMode = "fast";     // "fast" | "hybrid" | "color"
+static String fastMode = "color";    // Штатная OTP-последовательность: приоритет качества
 static bool fastInvert = false;      // инверсия полярности при необходимости
 static uint8_t fastShake = 8;        // Group 0 фаза A (короткая встряска VSH1)
 static uint8_t fastClear = 14;       // Group 0 фазы B+C (чистое выбеливание VSL без розового)
@@ -96,11 +124,23 @@ static uint8_t fastVsl = 42;         // cmd 0x04 VSL:  42 (0x2A) ≈ -13V — ч
 static uint8_t fastVgh = 0;          // cmd 0x03 VGH:  0=OTP
 static uint8_t fastVcom = 0;         // cmd 0x2C VCOM: 0=OTP
 static bool localRedrawRequested = false;
+// Эксперимент включается явно через /partial_cfg; выбранные настройки хранятся в NVS.
+static bool partialUpdatesEnabled = false;
+static uint8_t partialWhiteFrames = 80;
+static uint8_t partialBlackFrames = 24;
+static uint8_t focusRefreshIntervalSec = 5;
+static uint16_t partialUpdateCount = 0;
+static uint32_t partialUpdateTotal = 0;
+static uint32_t lastFullRefreshMs = 0;
+static FrameDelta frameDelta;
+static PartialCleanup partialCleanup;
+static const char *lastRefreshKind = "none";
 #endif
 
 // -------------------- Вспомогательные функции --------------------
 
 void showStatusScreen(const String &title, const String &line1, const String &line2 = "") {
+  frameBufferValid = false;
   display.setFullWindow();
   display.firstPage();
   do {
@@ -176,10 +216,85 @@ static uint32_t ssdWaitBusy(const char *tag, uint32_t timeoutMs = 15000) {
   return elapsed;
 }
 
-static void drawFrameBufferFastBW() {
+static bool frameHasRedInk() {
+  if (!hasRedPlane || frameDelta.holdsPrevious()) return false;
+  if (!redReady) return true;
+  for (uint8_t s = 0; s < STRIP_COUNT; ++s)
+    for (size_t i = 0; i < STRIP_BYTES; ++i)
+      if (redStrips[s][i]) return true;
+  return false;
+}
+
+static bool drawFrameDelta() {
+  const uint32_t startMs = millis();
+  digitalWrite(EPD_RST, LOW); delay(10);
+  digitalWrite(EPD_RST, HIGH); delay(10);
+  ssdCmd(0x12);
+  ssdWaitBusy("PARTIAL_RESET", 2000);
+  if (digitalRead(EPD_BUSY) == HIGH) return false;
+
+  ssdCmd(0x0C);
+  const uint8_t booster[] = {0xAE, 0xC7, 0xC3, 0xC0, 0x40};
+  ssdDataBuf(booster, sizeof(booster));
+  ssdCmd(0x01); ssdData(0x0F); ssdData(0x02); ssdData(0x00);
+  ssdCmd(0x11); ssdData(0x03);
+  ssdCmd(0x44); ssdData(0x00); ssdData(0x00); ssdData(0x6F); ssdData(0x03);
+  ssdCmd(0x45); ssdData(0x00); ssdData(0x00); ssdData(0x0F); ssdData(0x02);
+  ssdCmd(0x18); ssdData(0x80);
+  // Сначала заводские напряжения; никаких ручных переопределений VSH/VSL/VCOM.
+  ssdCmd(0x22); ssdData(0xB1); ssdCmd(0x20);
+  ssdWaitBusy("PARTIAL_OTP", 2000);
+  if (digitalRead(EPD_BUSY) == HIGH) return false;
+
+  // Mode 2: old/new RAM. Ping-pong выключен: обе плоскости задаём каждый раз.
+  // Применение к HINK BWR: andelf.github.io/blog/2023/12/17/10-2-inch-3-color-esl/
+  const uint8_t options[] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF};
+  ssdCmd(0x37); ssdDataBuf(options, sizeof(options));
+  ssdCmd(0x3C); ssdData(0xC0); // Рамка Hi-Z, не мигает вместе с цифрами.
+  ssdCmd(0x21); ssdData(0x00); ssdData(0x00); // Обе RAM активны.
+  uint8_t lut[105];
+  FrameDelta::makeLut(lut, partialWhiteFrames, partialBlackFrames);
+  ssdCmd(0x32); ssdDataBuf(lut, sizeof(lut));
+
+  uint8_t row[SCREEN_WIDTH / 8];
+  for (uint8_t plane = 0; plane < 2; ++plane) {
+    ssdCmd(0x4E); ssdData(0x00); ssdData(0x00);
+    ssdCmd(0x4F); ssdData(0x00); ssdData(0x00);
+    ssdCmd(plane ? 0x26 : 0x24);
+    for (size_t y = 0; y < SCREEN_HEIGHT; ++y) {
+      for (size_t xByte = 0; xByte < sizeof(row); ++xByte) {
+        size_t pos = y * sizeof(row) + xByte;
+        uint8_t ink = (plane ? redStrips : bwStrips)[pos / STRIP_BYTES][pos % STRIP_BYTES];
+        row[xByte] = FrameDelta::ramByte(ink);
+      }
+      ssdDataBuf(row, sizeof(row));
+    }
+  }
+  lastFrameWriteMs = millis() - startMs;
+  ssdCmd(0x22); ssdData(0xCF); ssdCmd(0x20);
+  // Не подтверждаем новый кадр, если контроллер вообще не запустил цикл.
+  const uint32_t refreshStartMs = millis();
+  while (digitalRead(EPD_BUSY) != HIGH && millis() - refreshStartMs < 100) delay(1);
+  if (digitalRead(EPD_BUSY) != HIGH) {
+    Serial.println("[PARTIAL] Контроллер не подтвердил запуск обновления");
+    return false;
+  }
+  ssdWaitBusy("FRAME_PARTIAL", 45000);
+  lastPanelRefreshMs = millis() - refreshStartMs;
+  lastDrawMs = millis() - startMs;
+  if (digitalRead(EPD_BUSY) == HIGH) return false;
+  ++partialUpdateCount;
+  ++partialUpdateTotal;
+  lastRefreshKind = "differential";
+  Serial.printf("[PARTIAL] Локальное обновление: %u ms, после очистки: %u\n",
+                (unsigned)lastDrawMs, (unsigned)partialUpdateCount);
+  return true;
+}
+
+static bool drawFrameBufferFastBW() {
   if (!bwReady) {
     Serial.println("[EPD] bwStrips не выделены!");
-    return;
+    return false;
   }
 
   // 1. Аппаратный и программный сброс контроллера SSD1677
@@ -189,6 +304,7 @@ static void drawFrameBufferFastBW() {
   delay(10);
   ssdCmd(0x12);  // SWRESET
   ssdWaitBusy("SWRESET", 2000);
+  if (digitalRead(EPD_BUSY) == HIGH) return false;
 
   // 2. Штатная инициализация GDEH075Z90 (точно как в GxEPD2_750c_Z90::_InitDisplay)
   ssdCmd(0x0C);  // Booster Soft start setting
@@ -217,6 +333,7 @@ static void drawFrameBufferFastBW() {
   ssdData(0xB1);
   ssdCmd(0x20);
   ssdWaitBusy("OTP_VOLT", 2000);
+  if (digitalRead(EPD_BUSY) == HIGH) return false;
 
   if (fastVgh > 0) {
     ssdCmd(0x03);
@@ -273,7 +390,7 @@ static void drawFrameBufferFastBW() {
   size_t pos = 0;
   for (uint8_t s = 0; s < STRIP_COUNT; s++) {
     const uint8_t *bw = bwStrips[s];
-    const uint8_t *rd = (hasRedPlane && redReady) ? redStrips[s] : nullptr;
+    const uint8_t *rd = (hasRedPlane && redReady && !frameDelta.holdsPrevious()) ? redStrips[s] : nullptr;
     for (size_t i = 0; i < STRIP_BYTES; i++) {
       uint8_t ink = bw[i] | (rd ? rd[i] : 0);
       rowBuf[pos++] = fastInvert ? ink : (uint8_t)(~ink);
@@ -305,21 +422,27 @@ static void drawFrameBufferFastBW() {
   ssdData(0xC7);
   ssdCmd(0x20);
   lastDrawMs = ssdWaitBusy("FAST_BW", 20000);
+  return digitalRead(EPD_BUSY) != HIGH;
 }
 #endif
 
-void drawFrameBuffer(bool useFullRefresh) {
+bool drawFrameBuffer(bool useFullRefresh) {
   if (!bwReady) {
     Serial.println("[EPD] bwStrips не выделены!");
-    return;
+    return false;
   }
+  lastFrameWriteMs = 0;
+  lastPanelRefreshMs = 0;
 
 #if defined(PANEL_IS_3COLOR)
-  bool wantColor3C = (fastMode == "color") || (fastMode == "hybrid" && useFullRefresh);
+  partialUpdateCount = 0;
+  lastRefreshKind = "full-otp";
+  // Явная очистка должна выполнять штатный полный цикл даже в fast.
+  bool wantColor3C = (fastMode == "color") || useFullRefresh;
   if (!wantColor3C) {
+    lastRefreshKind = "fast-full";
     partialCount = 0;
-    drawFrameBufferFastBW();
-    return;
+    return drawFrameBufferFastBW();
   }
 #endif
 
@@ -332,8 +455,19 @@ void drawFrameBuffer(bool useFullRefresh) {
 
 #if defined(PANEL_IS_3COLOR)
   uint32_t drawStartMs = millis();
-  display.setFullWindow();
   partialCount = 0;
+  // Кадр уже растеризован сервером: передаём полосы прямо в память панели.
+  // invert=true переводит сетевое 1=чернила в 0=чёрный для writeImage().
+  // Штатные инициализация, OTP и полный цикл GxEPD2 остаются прежними.
+  for (uint8_t s = 0; s < STRIP_COUNT; s++) {
+    display.epd2.writeImage(bwStrips[s], (hasRedPlane && redReady && !frameDelta.holdsPrevious()) ? redStrips[s] : nullptr,
+                           ox, oy + (int16_t)s * STRIP_ROWS, w, STRIP_ROWS,
+                           true, false, false);
+  }
+  lastFrameWriteMs = millis() - drawStartMs;
+  uint32_t refreshStartMs = millis();
+  display.epd2.refresh(false);
+  lastPanelRefreshMs = millis() - refreshStartMs;
 #else
   uint32_t drawStartMs = millis();
   if (useFullRefresh || partialCount >= MAX_PARTIAL_BEFORE_FULL) {
@@ -343,8 +477,6 @@ void drawFrameBuffer(bool useFullRefresh) {
     display.setPartialWindow(0, 0, display.width(), display.height());
     partialCount++;
   }
-#endif
-
   display.firstPage();
   do {
     display.fillScreen(GxEPD_WHITE);
@@ -352,27 +484,26 @@ void drawFrameBuffer(bool useFullRefresh) {
       int16_t sy = oy + (int16_t)s * STRIP_ROWS;
       // 1-й слой: чёрные чернила (1=чёрный, 0=прозрачно)
       display.drawBitmap(ox, sy, bwStrips[s], w, STRIP_ROWS, GxEPD_BLACK);
-#if defined(PANEL_IS_3COLOR)
-      // 2-й слой: красные чернила (1=красный, 0=прозрачно)
-      if (hasRedPlane && redReady) {
-        display.drawBitmap(ox, sy, redStrips[s], w, STRIP_ROWS, GxEPD_RED);
-      }
-#endif
     }
   } while (display.nextPage());
+#endif
 
 #if defined(PANEL_IS_3COLOR)
-  // Даём 3-цветному контроллеру SSD1677 спокойно завершить установку пигмента
-  uint32_t waitStart = millis();
-  while (digitalRead(EPD_BUSY) == HIGH && (millis() - waitStart) < 12000) {
-    delay(50);
+  lastDrawMs = millis() - drawStartMs;
+  if (digitalRead(EPD_BUSY) == HIGH) {
+    Serial.println("[EPD] Полное обновление не завершилось: BUSY остаётся активным");
+    return false;
   }
   display.powerOff();
-  lastDrawMs = millis() - drawStartMs;
+  lastFullRefreshMs = millis();
+  partialCleanup.afterFull();
   Serial.printf("[EPD] 3-COLOR done in %u ms\n", (unsigned)lastDrawMs);
+  Serial.printf("[EPD] Запись: %u ms, обновление панели: %u ms\n",
+                (unsigned)lastFrameWriteMs, (unsigned)lastPanelRefreshMs);
 #else
   lastDrawMs = millis() - drawStartMs;
 #endif
+  return true;
 }
 
 // -------------------- NVS и UDP-автопоиск сервера --------------------
@@ -380,9 +511,10 @@ void drawFrameBuffer(bool useFullRefresh) {
 void loadSavedServerUrl() {
   if (prefs.begin("trmnl", true)) {
     String saved = prefs.getString("server_url", "");
+    activeDeviceToken = prefs.getString("device_token", DEVICE_TOKEN);
     String savedCfgUrl = prefs.getString("cfg_url", "");
 #if defined(PANEL_IS_3COLOR)
-    String fm = prefs.getString("f4_mode", "fast");
+    String fm = prefs.getString("f4_mode", "color");
     if (fm == "hybrid" || fm == "fast" || fm == "color") fastMode = fm;
     fastInvert = prefs.getBool("fast_inv", false);
     fastShake = prefs.getUChar("f4_shake", 8);
@@ -395,13 +527,20 @@ void loadSavedServerUrl() {
     fastVsl = prefs.getUChar("f4_vsl", 42);
     fastVgh = prefs.getUChar("f4_vgh", 0);
     fastVcom = prefs.getUChar("f4_vcom", 0);
+    partialUpdatesEnabled = prefs.getBool("clk_on", false);
+    partialWhiteFrames = constrain(prefs.getUChar("clk_white", 32), 1, 80);
+    partialBlackFrames = constrain(prefs.getUChar("clk_black", 24), 1, 80);
+    uint32_t cleanSec = prefs.getUInt("p_clean", 300);
+    partialCleanup.setIntervalSeconds(cleanSec >= 60 && cleanSec <= 3600 && cleanSec % 60 == 0 ? cleanSec : 300);
+    uint8_t focusSec = prefs.getUChar("p_focus", 5);
+    focusRefreshIntervalSec = (focusSec == 5 || focusSec == 10 || focusSec == 15 || focusSec == 30 || focusSec == 60) ? focusSec : 5;
     Serial.printf("[NVS] LUT v4 (E1): mode=%s shake=%u clear=%u hold=%u rp=%u fps=0x%02X vsh=0x%02X vsl=0x%02X vgh=0x%02X vcom=0x%02X\n",
                   fastMode.c_str(), fastShake, fastClear, fastHold, fastRp, fastFps, fastVsh, fastVsl, fastVgh, fastVcom);
 #endif
     prefs.end();
 
     // Если при перепрошивке изменили SERVER_URL в config.h — сбрасываем старый адрес из NVS
-    if (savedCfgUrl != String(SERVER_URL)) {
+    if (activeDeviceToken.isEmpty() && savedCfgUrl != String(SERVER_URL)) {
       activeServerUrl = SERVER_URL;
       if (prefs.begin("trmnl", false)) {
         prefs.putString("cfg_url", SERVER_URL);
@@ -427,6 +566,8 @@ void saveServerUrl(const String &url) {
 }
 
 bool discoverServerUrl() {
+  // После привязки адрес фиксирован: ключ владельца не отправляем случайному серверу.
+  if (!activeDeviceToken.isEmpty()) return false;
   if (WiFi.status() != WL_CONNECTED) return false;
   lastDiscoveryMs = millis();
 
@@ -535,12 +676,14 @@ void setupOTA() {
 // -------------------- HTTP-обмен с сервером --------------------
 
 void sendDeviceEvent(const String &eventName, const String &value) {
+  if (activeDeviceToken.isEmpty()) return;
   if (WiFi.status() != WL_CONNECTED) return;
 
   HTTPClient http;
   String url = activeServerUrl + "/api/device/event";
   http.setTimeout(HTTP_TIMEOUT_MS);
   if (!http.begin(url)) return;
+  http.addHeader("Authorization", "Bearer " + activeDeviceToken);
 
   http.addHeader("Content-Type", "application/json");
   JsonDocument doc;
@@ -573,6 +716,7 @@ static size_t readExactInto(HTTPClient &http, WiFiClient *stream, uint8_t *dst, 
 }
 
 bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMode) {
+  if (activeDeviceToken.isEmpty() || activeProfileId.isEmpty()) return false;
   if (WiFi.status() != WL_CONNECTED) return false;
   if (!bwReady) {
     Serial.println("[MEM] bwStrips не выделены!");
@@ -587,8 +731,9 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
     return false;
   }
 
-  const char *headerKeys[] = {"X-Frame-Hash", "X-Refresh-Mode", "X-Active-Mode", "X-Color-Planes"};
-  http.collectHeaders(headerKeys, 4);
+  const char *headerKeys[] = {"X-Frame-Hash", "X-Refresh-Mode", "X-Active-Mode", "X-Color-Planes", "X-Profile-ID"};
+  http.addHeader("Authorization", "Bearer " + activeDeviceToken);
+  http.collectHeaders(headerKeys, 5);
 
   int code = http.GET();
   if (code != HTTP_CODE_OK) {
@@ -597,6 +742,11 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
     return false;
   }
 
+  if (http.header("X-Profile-ID") != activeProfileId) {
+    Serial.println("[PROFILE] Кадр другого профиля отклонён");
+    http.end();
+    return false;
+  }
   int contentLength = http.getSize();
   String hdrPlanes = http.header("X-Color-Planes");
   bool expectTwoPlanes = (hdrPlanes == "2") || (contentLength == (int)(PLANE_BYTES * 2));
@@ -608,6 +758,30 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
     return false;
   }
 
+  String hdrHash = http.header("X-Frame-Hash");
+  String hdrRefresh = http.header("X-Refresh-Mode");
+  String hdrMode = http.header("X-Active-Mode");
+  // Push и heartbeat могут запросить один и тот же кадр подряд.
+  // Смена страницы всегда очищает прежнее содержимое штатным полным циклом.
+  // Явную очистку выполняем даже при неизменном изображении.
+  bool pageChanged = hdrMode.length() && hdrMode != currentMode;
+  bool useFull = pageChanged || (refreshMode == "full") || (hdrRefresh == "full");
+#if defined(PANEL_IS_3COLOR)
+  useFull = useFull || (partialUpdatesEnabled && fastMode == "color" &&
+      frameBufferValid && partialCleanup.due(millis()));
+#endif
+  if (hdrHash.length() && hdrHash == currentHash && !useFull && frameBufferValid) {
+    http.end();
+    return true;
+  }
+
+#if defined(PANEL_IS_3COLOR)
+  bool partialCandidate = partialUpdatesEnabled && fastMode == "color" && !useFull &&
+      frameBufferValid && redReady && !frameHasRedInk();
+  if (partialCandidate) frameDelta.capture(bwStrips, redStrips);
+  else frameDelta.discardPrevious();
+#endif
+  frameBufferValid = false;
   WiFiClient *stream = http.getStreamPtr();
   size_t bwRead = 0;
   for (uint8_t s = 0; s < STRIP_COUNT; s++) {
@@ -620,10 +794,15 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
 
   if (bwRead == PLANE_BYTES && expectTwoPlanes) {
     if (redReady) {
-      for (uint8_t s = 0; s < STRIP_COUNT; s++) {
-        size_t got = readExactInto(http, stream, redStrips[s], STRIP_BYTES);
+      uint8_t chunk[256];
+      while (redRead < PLANE_BYTES) {
+        size_t wanted = min(sizeof(chunk), PLANE_BYTES - redRead);
+        size_t got = readExactInto(http, stream, chunk, wanted);
+#if defined(PANEL_IS_3COLOR)
+        frameDelta.receiveColor(redStrips, redRead, chunk, got);
+#endif
         redRead += got;
-        if (got != STRIP_BYTES) break;
+        if (got != wanted) break;
       }
       hasRedPlane = (redRead == PLANE_BYTES);
     } else {
@@ -635,29 +814,26 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
         size_t got = readExactInto(http, stream, sink, chunk);
         if (got == 0) break;
         remain -= got;
+        redRead += got;
       }
     }
   }
 
-  String hdrHash = http.header("X-Frame-Hash");
-  String hdrRefresh = http.header("X-Refresh-Mode");
-  String hdrMode = http.header("X-Active-Mode");
   http.end();
 
-  if (bwRead != PLANE_BYTES || (expectTwoPlanes && redReady && !hasRedPlane)) {
+  if (bwRead != PLANE_BYTES || (expectTwoPlanes && redRead != PLANE_BYTES)) {
     Serial.printf("[HTTP] Недополучен кадр: bw=%u red=%u (expect2=%d)\n",
                   (unsigned)bwRead, (unsigned)redRead, (int)expectTwoPlanes);
     return false;
   }
 
   String finalHash = hdrHash.length() ? hdrHash : expectedHash;
-  String finalRefresh = hdrRefresh.length() ? hdrRefresh : refreshMode;
 #if defined(PANEL_IS_3COLOR)
-  bool useFull = (finalRefresh == "full");
-  bool wantColor3C = (fastMode == "color") || (fastMode == "hybrid" && useFull);
-  const char *modeTag = wantColor3C ? "3-COLOR" : "FAST-BW";
+  bool usePartial = partialCandidate && frameDelta.holdsPrevious() && !frameHasRedInk();
+  bool wantColor3C = (fastMode == "color") || useFull;
+  const char *modeTag = usePartial ? "DIFFERENTIAL" : (wantColor3C ? "QUALITY-OTP" : "FAST-BW");
 #else
-  bool useFull = (finalRefresh == "full") || currentHash.isEmpty();
+  useFull = useFull || currentHash.isEmpty();
   const char *modeTag = hasRedPlane ? "3-COLOR" : "BW";
 #endif
 
@@ -667,7 +843,22 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
                 modeTag,
                 finalHash.c_str());
 
-  drawFrameBuffer(useFull);
+#if defined(PANEL_IS_3COLOR)
+  if (usePartial) {
+    bool clocksOnly = hdrMode == currentMode &&
+        FrameDelta::onlyClockChanges(redStrips, bwStrips, hdrMode == "dashboard");
+    if (!drawFrameDelta()) {
+      partialUpdatesEnabled = false;
+      currentHash = "";
+      return false;
+    }
+    partialCleanup.afterPartial(millis(), clocksOnly);
+  } else
+#endif
+  {
+    if (!drawFrameBuffer(useFull)) return false;
+  }
+  frameBufferValid = true;
 
   currentHash = finalHash;
   if (hdrMode.length()) currentMode = hdrMode;
@@ -675,12 +866,14 @@ bool downloadAndDisplayFrame(const String &expectedHash, const String &refreshMo
 }
 
 bool doHeartbeatAndSync(bool forceFetch = false) {
+  if (activeDeviceToken.isEmpty()) return false;
   if (WiFi.status() != WL_CONNECTED) return false;
 
   HTTPClient http;
   String url = activeServerUrl + "/api/device/heartbeat";
   http.setTimeout(HTTP_TIMEOUT_MS);
   if (!http.begin(url)) return false;
+  http.addHeader("Authorization", "Bearer " + activeDeviceToken);
 
   http.addHeader("Content-Type", "application/json");
   JsonDocument req;
@@ -690,8 +883,15 @@ bool doHeartbeatAndSync(bool forceFetch = false) {
   req["rssi"] = WiFi.RSSI();
   req["free_heap"] = ESP.getFreeHeap();
   req["uptime_sec"] = millis() / 1000;
-  req["last_hash"] = forceFetch ? "" : currentHash;
+  req["last_hash"] = (forceFetch || !frameBufferValid) ? "" : currentHash;
   req["firmware"] = FW_VERSION;
+#if defined(PANEL_IS_3COLOR)
+  req["partial_updates_enabled"] = partialUpdatesEnabled && fastMode == "color";
+  req["focus_refresh_interval_sec"] = focusRefreshIntervalSec;
+  req["full_refresh_interval_sec"] = partialCleanup.intervalSeconds();
+  req["cleanup_pending"] = partialCleanup.pending();
+  req["cleanup_in_sec"] = partialCleanup.secondsLeft(millis());
+#endif
 
   String body;
   serializeJson(req, body);
@@ -713,6 +913,12 @@ bool doHeartbeatAndSync(bool forceFetch = false) {
     return false;
   }
 
+  String profileId = resp["profile_id"] | "";
+  if (profileId.isEmpty() || (!activeProfileId.isEmpty() && profileId != activeProfileId)) {
+    Serial.println("[PROFILE] Сервер не подтвердил владельца экрана");
+    return false;
+  }
+  activeProfileId = profileId;
   if (resp["poll_interval_ms"].is<uint32_t>()) {
     uint32_t p = resp["poll_interval_ms"].as<uint32_t>();
     if (p >= 500 && p <= 60000) pollIntervalMs = p;
@@ -746,7 +952,21 @@ void handleLocalStatus() {
   doc["red_ready"] = redReady;
   doc["max_alloc_heap"] = ESP.getMaxAllocHeap();
   doc["last_draw_ms"] = lastDrawMs;
+  doc["last_frame_write_ms"] = lastFrameWriteMs;
+  doc["last_panel_refresh_ms"] = lastPanelRefreshMs;
+  doc["frame_buffer_valid"] = frameBufferValid;
 #if defined(PANEL_IS_3COLOR)
+  doc["partial_updates_enabled"] = partialUpdatesEnabled;
+  doc["partial_update_count"] = partialUpdateCount;
+  doc["partial_update_total"] = partialUpdateTotal;
+  doc["partial_white_frames"] = partialWhiteFrames;
+  doc["partial_black_frames"] = partialBlackFrames;
+  doc["full_refresh_interval_sec"] = partialCleanup.intervalSeconds();
+  doc["focus_refresh_interval_sec"] = focusRefreshIntervalSec;
+  doc["last_full_refresh_age_sec"] = (millis() - lastFullRefreshMs) / 1000;
+  doc["cleanup_pending"] = partialCleanup.pending();
+  doc["cleanup_in_sec"] = partialCleanup.secondsLeft(millis());
+  doc["last_refresh_kind"] = lastRefreshKind;
   doc["fast_mode"] = fastMode;
   doc["fast_invert"] = fastInvert;
   doc["fast_shake"] = fastShake;
@@ -772,7 +992,52 @@ void handleLocalStatus() {
   localServer.send(200, "application/json", out);
 }
 
+bool authorizeDeviceControl() {
+  if (!activeDeviceToken.isEmpty() && localServer.header("Authorization") == "Bearer " + activeDeviceToken) return true;
+  localServer.send(401, "application/json", "{\"ok\":false,\"error\":\"Device key required\"}");
+  return false;
+}
+
+void handleAccountPage() {
+  localServer.send(200, "text/html; charset=utf-8", R"HTML(<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Профиль экрана</title><style>body{font:16px sans-serif;max-width:460px;margin:40px auto;padding:16px}input,button{width:100%;padding:10px;margin:8px 0;box-sizing:border-box}</style><h1>Мой экран TRMNL</h1><p>Возьмите ключ экрана в настройках своего профиля «Делюг».</p><form method="post" action="/account"><label>Адрес сервера<input name="server_url" placeholder="http://192.168.1.10:8090" required></label><label>Ключ моего экрана<input name="device_token" type="password" autocomplete="off" required></label><label>Прежний ключ (если экран уже привязан)<input name="previous_token" type="password" autocomplete="off"></label><button>Привязать экран</button></form></html>)HTML");
+}
+
+void handleAccountSave() {
+  if (!activeDeviceToken.isEmpty() && localServer.arg("previous_token") != activeDeviceToken
+      && localServer.header("Authorization") != "Bearer " + activeDeviceToken) {
+    localServer.send(403, "text/plain; charset=utf-8", "Нужен прежний ключ владельца экрана");
+    return;
+  }
+  String url = localServer.arg("server_url");
+  String token = localServer.arg("device_token");
+  url.trim(); token.trim();
+  while (url.endsWith("/")) url.remove(url.length() - 1);
+  if (!(url.startsWith("http://") || url.startsWith("https://")) || url.length() > 200
+      || token.length() < 32 || token.length() > 128) {
+    localServer.send(400, "text/plain; charset=utf-8", "Проверьте адрес и ключ экрана");
+    return;
+  }
+  if (!prefs.begin("trmnl", false)) {
+    localServer.send(500, "text/plain; charset=utf-8", "Не удалось открыть настройки"); return;
+  }
+  bool saved = prefs.putString("server_url", url) > 0;
+  saved = (prefs.putString("cfg_url", SERVER_URL) > 0) && saved;
+  saved = (prefs.putString("device_token", token) > 0) && saved;
+  prefs.end();
+  if (!saved) { localServer.send(500, "text/plain; charset=utf-8", "Не удалось сохранить настройки"); return; }
+  activeServerUrl = url;
+  activeDeviceToken = token;
+  activeProfileId = "";
+  currentHash = "";
+  frameBufferValid = false;
+  failedHeartbeats = 0;
+  pendingRefreshMode = "full";
+  refreshRequested = true;
+  localServer.send(200, "text/plain; charset=utf-8", "Экран привязан. Можно закрыть страницу.");
+}
+
 void handleLocalRefresh() {
+  if (!authorizeDeviceControl()) return;
   if (localServer.hasArg("plain")) {
     JsonDocument doc;
     if (!deserializeJson(doc, localServer.arg("plain"))) {
@@ -784,6 +1049,7 @@ void handleLocalRefresh() {
 }
 
 void handleLocalDiscover() {
+  if (!authorizeDeviceControl()) return;
   bool found = discoverServerUrl();
   if (found) {
     failedHeartbeats = 0;
@@ -799,6 +1065,7 @@ void handleLocalDiscover() {
 }
 
 void handleLocalMode() {
+  if (!authorizeDeviceControl()) return;
   if (localServer.hasArg("plain")) {
     JsonDocument doc;
     if (!deserializeJson(doc, localServer.arg("plain"))) {
@@ -811,6 +1078,7 @@ void handleLocalMode() {
 }
 
 void handleLocalFastCfg() {
+  if (!authorizeDeviceControl()) return;
 #if defined(PANEL_IS_3COLOR)
   bool changed = false;
   if (localServer.hasArg("mode")) {
@@ -950,6 +1218,77 @@ void handleLocalFastCfg() {
 #endif
 }
 
+void handleLocalPartialCfg() {
+  if (!authorizeDeviceControl()) return;
+#if defined(PANEL_IS_3COLOR)
+  if (localServer.method() == HTTP_POST) {
+    JsonDocument body;
+    if (deserializeJson(body, localServer.arg("plain")) ||
+        (!body["enabled"].isNull() && !body["enabled"].is<bool>()) ||
+        (!body["white_frames"].isNull() && !body["white_frames"].is<int>()) ||
+        (!body["black_frames"].isNull() && !body["black_frames"].is<int>()) ||
+        (!body["full_interval_sec"].isNull() && !body["full_interval_sec"].is<int>()) ||
+        (!body["focus_interval_sec"].isNull() && !body["focus_interval_sec"].is<int>())) {
+      localServer.send(400, "application/json", "{\"error\":\"Некорректные параметры обновления\"}");
+      return;
+    }
+    bool enabled = body["enabled"] | partialUpdatesEnabled;
+    int whiteFrames = body["white_frames"] | int(partialWhiteFrames);
+    int blackFrames = body["black_frames"] | int(partialBlackFrames);
+    int cleanSec = body["full_interval_sec"] | int(partialCleanup.intervalSeconds());
+    int focusSec = body["focus_interval_sec"] | int(focusRefreshIntervalSec);
+    if ((enabled && fastMode != "color") || whiteFrames < 1 || whiteFrames > 80 ||
+        blackFrames < 1 || blackFrames > 80 || cleanSec < 60 || cleanSec > 3600 || cleanSec % 60 != 0 ||
+        !(focusSec == 5 || focusSec == 10 || focusSec == 15 || focusSec == 30 || focusSec == 60)) {
+      localServer.send(400, "application/json", "{\"error\":\"Нужен mode=color, очистка 1–60 мин и таймер 5/10/15/30/60 с\"}");
+      return;
+    }
+    bool needsClean = !enabled && partialUpdatesEnabled;
+    if (!prefs.begin("trmnl", false)) {
+      localServer.send(500, "application/json", "{\"error\":\"Не удалось открыть настройки NVS\"}");
+      return;
+    }
+    bool saved = prefs.putUChar("clk_white", whiteFrames) == 1;
+    saved = (prefs.putUChar("clk_black", blackFrames) == 1) && saved;
+    saved = (prefs.putUInt("p_clean", cleanSec) == sizeof(uint32_t)) && saved;
+    saved = (prefs.putUChar("p_focus", focusSec) == 1) && saved;
+    saved = (prefs.putBool("clk_on", enabled) == 1) && saved;
+    prefs.end();
+    if (!saved) {
+      localServer.send(500, "application/json", "{\"error\":\"Не удалось сохранить настройки обновления\"}");
+      return;
+    }
+    partialUpdatesEnabled = enabled;
+    partialWhiteFrames = whiteFrames;
+    partialBlackFrames = blackFrames;
+    // Смена интервала не переносит момент первого частичного изменения.
+    partialCleanup.setIntervalSeconds(cleanSec);
+    focusRefreshIntervalSec = focusSec;
+    if (needsClean) { pendingRefreshMode = "full"; refreshRequested = true; }
+    // В этом режиме сервер может обновлять часы каждую минуту.
+    lastPollMs = millis() - pollIntervalMs;
+  }
+  JsonDocument doc;
+  doc["enabled"] = partialUpdatesEnabled;
+  doc["experimental"] = true;
+  doc["persistent"] = true;
+  doc["white_frames"] = partialWhiteFrames;
+  doc["black_frames"] = partialBlackFrames;
+  doc["partial_count"] = partialUpdateCount;
+  doc["scope"] = "all";
+  doc["page_switch_refresh"] = "full";
+  doc["full_interval_sec"] = partialCleanup.intervalSeconds();
+  doc["focus_interval_sec"] = focusRefreshIntervalSec;
+  doc["cleanup_pending"] = partialCleanup.pending();
+  doc["cleanup_in_sec"] = partialCleanup.secondsLeft(millis());
+  String out;
+  serializeJson(doc, out);
+  localServer.send(200, "application/json", out);
+#else
+  localServer.send(400, "application/json", "{\"error\":\"Режим предназначен для HINK-E075A07\"}");
+#endif
+}
+
 void connectWiFi() {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
@@ -1035,11 +1374,19 @@ void setup() {
     setupOTA();
   }
 
+  const char *authHeaders[] = {"Authorization"};
+  localServer.collectHeaders(authHeaders, 1);
+  localServer.on("/account", HTTP_GET, handleAccountPage);
+  localServer.on("/account", HTTP_POST, handleAccountSave);
   localServer.on("/status", HTTP_GET, handleLocalStatus);
   localServer.on("/refresh", HTTP_POST, handleLocalRefresh);
   localServer.on("/discover", HTTP_POST, handleLocalDiscover);
   localServer.on("/mode", HTTP_POST, handleLocalMode);
   localServer.on("/fast_cfg", HTTP_GET, handleLocalFastCfg);
+  localServer.on("/clock_cfg", HTTP_GET, handleLocalPartialCfg);
+  localServer.on("/clock_cfg", HTTP_POST, handleLocalPartialCfg);
+  localServer.on("/partial_cfg", HTTP_GET, handleLocalPartialCfg);
+  localServer.on("/partial_cfg", HTTP_POST, handleLocalPartialCfg);
   localServer.begin();
   Serial.printf("[HTTP] Локальный push-сервер запущен на порту %d\n", DEVICE_HTTP_PORT);
 
@@ -1067,6 +1414,16 @@ void loop() {
 
   localServer.handleClient();
 
+#if defined(PANEL_IS_3COLOR)
+  // Очистка через выбранный интервал после изменения содержимого, кроме часов.
+  if (partialUpdatesEnabled && fastMode == "color" && frameBufferValid &&
+      partialCleanup.due(millis())) {
+    Serial.printf("[PARTIAL] Очистка: прошло %u с после изменения содержимого\n", (unsigned)partialCleanup.intervalSeconds());
+    frameBufferValid = drawFrameBuffer(true);
+    return;
+  }
+#endif
+
   if (WiFi.status() != WL_CONNECTED) {
     delay(3000);
     connectWiFi();
@@ -1080,8 +1437,11 @@ void loop() {
 #if defined(PANEL_IS_3COLOR)
   if (localRedrawRequested) {
     localRedrawRequested = false;
-    if (bwReady && currentHash.length() > 0) {
-      drawFrameBuffer(fastMode == "color");
+    if (!frameBufferValid) {
+      pendingRefreshMode = "full";
+      refreshRequested = true;
+    } else if (bwReady && currentHash.length() > 0) {
+      frameBufferValid = drawFrameBuffer(fastMode == "color");
     }
     return;
   }
@@ -1090,7 +1450,7 @@ void loop() {
   if (refreshRequested) {
     refreshRequested = false;
     downloadAndDisplayFrame("", pendingRefreshMode);
-    lastPollMs = millis();
+    // Push не переносит heartbeat: иначе частые кадры таймера лишают сервер связи.
     return;
   }
 

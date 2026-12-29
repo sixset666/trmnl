@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 import json
 import queue
 import threading
 import time
 from typing import Any
 
-from flask import Flask, Response, jsonify, render_template, request, send_file, stream_with_context
-from flask_cors import CORS
+from flask import Flask, Response, g, jsonify, redirect, render_template, request, send_file, stream_with_context
+from werkzeug.local import LocalProxy
 import requests
 
 from .config import (
@@ -19,6 +20,7 @@ from .config import (
     CLOCK_REFRESH_MINUTES,
     COLOR_PLANES,
     DEFAULT_PORT,
+    DATA_DIR,
     DEVICE_POLL_INTERVAL_MS,
     DEVICE_PUSH_TIMEOUT_SECONDS,
     FRAME_BYTES,
@@ -31,11 +33,13 @@ from .config import (
     detect_lan_ip,
 )
 from .mcp_server import PROTOCOL_VERSION as MCP_PROTOCOL_VERSION, build_mcp_info, handle_mcp_request
-from .renderer import RenderedFrame, render_frame
+from .renderer import RenderedFrame, render_frame, totp_display_codes
 from .storage import LocalTodoProvider, Storage
 from .totp import format_code, generate_totp, parse_import_input, parse_otpauth_uri
 from .updates import DEFAULT_GITHUB_REPO, download_release_asset, get_latest_release
 from .weather import WeatherService, geocode_city
+from .display_settings import register_display_settings
+from .profiles import ServiceRegistry
 
 
 class SSEBroker:
@@ -75,6 +79,7 @@ class TRMNLService:
 
     def __init__(self, port: int = DEFAULT_PORT, storage: Storage | None = None) -> None:
         self.port = port
+        self.device_token = ""
         self.storage = storage or Storage()
         self.todos = LocalTodoProvider(self.storage)
         self.weather = WeatherService()
@@ -82,9 +87,7 @@ class TRMNLService:
         self._render_lock = threading.RLock()
         self._current_frame: RenderedFrame | None = None
         self._last_minute_key: str = ""
-        self._last_totp_bucket: int = -1
-        self._last_auto_hide_tick: int = -1
-        self._last_focus_bucket: int = -1
+        self._last_totp_codes: tuple[str, ...] | None = None
         self._last_focus_push_bucket: int = -1
         self._bg_stop = threading.Event()
         self._bg_thread: threading.Thread | None = None
@@ -122,7 +125,10 @@ class TRMNLService:
             w_data = self._get_weather_snapshot(force=weather_force)
             if refresh_mode is None:
                 refresh_mode = "full" if (force_full or state.get("force_full_refresh")) else "partial"
-            frame = render_frame(state, w_data, refresh_mode=refresh_mode)
+            now_ts = time.time()
+            frame = render_frame(state, w_data, now=now_ts, refresh_mode=refresh_mode)
+            self._last_totp_codes = totp_display_codes(state, now_ts) if frame.mode == "2fa" else None
+            pixels_changed = self._current_frame is None or self._current_frame.frame_hash != frame.frame_hash
             self._current_frame = frame
             if state.get("force_full_refresh"):
                 self.storage.clear_force_full()
@@ -140,7 +146,7 @@ class TRMNLService:
             )
             self.sse.publish("state_updated", {"active_mode": frame.mode, "frame_hash": frame.frame_hash})
 
-        if push:
+        if push and (pixels_changed or frame.refresh_mode == "full"):
             self.push_refresh_to_esp32(frame)
 
         return frame
@@ -169,7 +175,8 @@ class TRMNLService:
 
         def _worker() -> None:
             try:
-                resp = requests.post(url, json=payload, timeout=DEVICE_PUSH_TIMEOUT_SECONDS)
+                headers = {"Authorization": f"Bearer {self.device_token}"} if self.device_token else {}
+                resp = requests.post(url, json=payload, headers=headers, timeout=DEVICE_PUSH_TIMEOUT_SECONDS)
                 self.log("SERVER -> ESP32", "POST", f"{ip}:{push_port}/refresh", resp.status_code, f"mode={frame.mode} ({frame.refresh_mode})")
             except Exception as exc:  # noqa: BLE001
                 self.log("SERVER -> ESP32", "POST", f"{ip}:{push_port}/refresh", "ERR", str(exc)[:100])
@@ -252,6 +259,7 @@ class TRMNLService:
             "totp_auto_hide_left": auto_hide_left,
             "device": snap.get("device") or {},
             "agent_screen": snap.get("agent_screen") or {},
+            "agent_revision": snap.get("agent_revision", 0),
             "stats": snap.get("stats_summary") or self.storage.get_stats_summary(),
             "focus": self.storage.get_focus(),
             "mcp_settings": self.storage.get_mcp_settings(),
@@ -280,12 +288,22 @@ class TRMNLService:
                 now_ts = time.time()
                 mode = self.storage.get_active_mode()
                 dt_now = datetime.fromtimestamp(now_ts)
-                # Бережный 5-минутный бакет для фоновых часов (3-цветный E-Ink обновляется ~20-25с)
-                clock_bucket = f"{dt_now.strftime('%Y-%m-%d %H')}:{dt_now.minute // CLOCK_REFRESH_MINUTES}"
+                # Каждая минута только при включённом частичном обновлении на живой плате.
+                device = self.storage.get_device_status()
+                clock_minutes = 1 if device.get("online") and device.get("partial_updates_enabled") else CLOCK_REFRESH_MINUTES
+                clock_bucket = f"{clock_minutes}:{dt_now.strftime('%Y-%m-%d %H')}:{dt_now.minute // clock_minutes}"
+
+                agent_expired = self.storage.advance_agent_messages(now_ts)
+                if agent_expired:
+                    if mode == "agent":
+                        if not self.storage.get_agent_screen().get("id"):
+                            self.storage.set_mode(self.storage.get_previous_mode(), keep_previous=False)
+                        self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
+                        continue
+                    self.sse.publish("state_updated", {"agent_updated": True})
 
                 focus_transition = self.storage.advance_focus_if_needed(now_ts)
                 if focus_transition == "to_break":
-                    self._last_focus_bucket = -1
                     self._last_focus_push_bucket = -1
                     if mode == "focus":
                         frame = self.rebuild_frame(force_full=False, notify=True, push=True)
@@ -294,7 +312,6 @@ class TRMNLService:
                         self.sse.publish("state_updated", {"focus_phase": "break"})
                     continue
                 if focus_transition == "finished":
-                    self._last_focus_bucket = -1
                     self._last_focus_push_bucket = -1
                     if mode == "focus":
                         prev = self.storage.get_previous_mode()
@@ -315,48 +332,30 @@ class TRMNLService:
                         self.log("SERVER", "TIMER", "/api/mode", 200, f"Автоскрытие 2FA → {prev} ({frame.frame_hash})")
                         continue
 
-                    bucket = int(now_ts // 30)
-                    hide_left = int(max(0, round(auto_hide - elapsed))) if auto_hide > 0 else -1
-                    # Обновляем 1-битный кадр при смене 30с окна или каждые 10с для таймера автоскрытия
-                    if bucket != self._last_totp_bucket:
-                        self._last_totp_bucket = bucket
+                    # Учитываем period каждого видимого аккаунта (30/60/... сек).
+                    # Один код не меняет кадр из-за часов, таймера или границы 30 с.
+                    codes = totp_display_codes(self.storage.snapshot(), now_ts)
+                    if codes != self._last_totp_codes:
                         self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
-                    elif auto_hide > 0 and hide_left != self._last_auto_hide_tick and (hide_left % 5 == 0 or hide_left <= 5):
-                        self._last_auto_hide_tick = hide_left
-                        self.rebuild_frame(refresh_mode="partial", notify=True, push=False)
                 elif mode == "agent":
-                    self._last_totp_bucket = -1
-                    self._last_auto_hide_tick = -1
-                    agent_scr = self.storage.get_agent_screen()
-                    expires_at = agent_scr.get("expires_at")
-                    if expires_at and now_ts >= float(expires_at):
-                        prev = self.storage.get_previous_mode()
-                        self.storage.set_mode(prev, force_full=False, keep_previous=False)
-                        frame = self.rebuild_frame(force_full=False, notify=True, push=True)
-                        self.log("SERVER", "TIMER", "/api/mode", 200, f"Автовозврат экрана Агент → {prev} ({frame.frame_hash})")
-                    elif clock_bucket != self._last_minute_key:
+                    if clock_bucket != self._last_minute_key:
                         self._last_minute_key = clock_bucket
                         self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
                 elif mode == "focus":
-                    self._last_totp_bucket = -1
-                    self._last_auto_hide_tick = -1
                     focus = self.storage.get_focus()
                     if focus.get("active"):
                         rem = int(focus.get("remaining_sec") or 0)
-                        bucket_30 = rem // 30
-                        bucket_60 = rem // 60
-                        if bucket_30 != self._last_focus_bucket:
-                            self._last_focus_bucket = bucket_30
-                            do_push = bucket_60 != self._last_focus_push_bucket
-                            if do_push:
-                                self._last_focus_push_bucket = bucket_60
-                            self.rebuild_frame(refresh_mode="partial", notify=True, push=do_push)
+                        # Частичный цикл панели ~2,7 с; интервал берём из настроек платы.
+                        # Для полного режима сохраняем минутный интервал.
+                        focus_interval = device.get("focus_refresh_interval_sec", 5) if device.get("online") and device.get("partial_updates_enabled") else 60
+                        focus_bucket = rem // focus_interval
+                        if focus_bucket != self._last_focus_push_bucket:
+                            self._last_focus_push_bucket = focus_bucket
+                            self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
                     elif clock_bucket != self._last_minute_key:
                         self._last_minute_key = clock_bucket
                         self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
                 else:
-                    self._last_totp_bucket = -1
-                    self._last_auto_hide_tick = -1
                     if clock_bucket != self._last_minute_key:
                         self._last_minute_key = clock_bucket
                         self.rebuild_frame(refresh_mode="partial", notify=True, push=True)
@@ -364,20 +363,107 @@ class TRMNLService:
                 print(f"[BG] Ошибка фонового цикла: {exc}")
 
 
-def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_bg: bool = True) -> tuple[Flask, TRMNLService]:
+def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_bg: bool = True,
+               data_dir: Path | None = None) -> tuple[Flask, ServiceRegistry]:
     app = Flask(__name__, template_folder="templates", static_folder="static")
-    CORS(app)
+    app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024
+    registry = ServiceRegistry(port, data_dir or (storage.state_file.parent if storage else DATA_DIR), start_bg)
+    app.config["TRMNL_SERVICE"] = registry
+    service = LocalProxy(lambda: g.trmnl_service)
+    register_display_settings(app, service)
+    profile_attempts = {}
+    attempts_lock = threading.Lock()
+    device_paths = {"/api/device/heartbeat", "/api/device/frame.bin", "/api/device/event"}
 
-    service = TRMNLService(port=port, storage=storage)
-    app.config["TRMNL_SERVICE"] = service
+    @app.before_request
+    def authenticate_request():
+        # Cookie-запросы браузера не принимаем с чужого Origin. Нативные клиенты используют Bearer.
+        origin = request.headers.get("Origin")
+        if request.method not in ("GET", "HEAD", "OPTIONS") and origin and origin.rstrip("/") != request.host_url.rstrip("/"):
+            return jsonify(ok=False, error="Недопустимый источник запроса"), 403
+        if request.path.startswith("/static/") or request.path in {"/login", "/api/profiles/create", "/api/profiles/select", "/api/ping"}:
+            return None
+        header = request.headers.get("Authorization", "")
+        token = header[7:] if header.startswith("Bearer ") else request.cookies.get("delugi_session", "")
+        user = registry.accounts.authenticate(token)
+        is_device = False
+        if user is None and request.path in device_paths:
+            user = registry.accounts.authenticate(token, device=True)
+            is_device = user is not None
+        if user is None:
+            if request.path == "/":
+                return redirect("/login")
+            return jsonify(ok=False, error="Выберите свой профиль", code="authentication_required"), 401
+        g.user, g.auth_token, g.is_device = user, token, is_device
+        expected = request.headers.get("X-Profile-ID") or request.args.get("profile_id")
+        if expected and expected != user["id"]:
+            return jsonify(ok=False, error="Профиль изменён в другой вкладке. Выберите его снова.", code="profile_changed"), 409
+        g.trmnl_service = registry.for_user(user)
 
-    if start_bg:
-        service.start_background_loop()
+    @app.after_request
+    def private_response(response):
+        if not request.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        if getattr(g, "user", None):
+            response.headers["X-Profile-ID"] = g.user["id"]
+        return response
+
+    @app.get("/login")
+    def login_page():
+        return render_template("login.html")
+
+    @app.post("/api/profiles/create")
+    @app.post("/api/profiles/select")
+    def select_profile_api():
+        now = time.monotonic()
+        with attempts_lock:
+            for key in list(profile_attempts):
+                if now - profile_attempts[key][0] > 900:
+                    del profile_attempts[key]
+            key = request.remote_addr
+            first, count = profile_attempts.get(key, (now, 0))
+            if count >= 60:
+                return jsonify(ok=False, error="Слишком много запросов. Повторите через 15 минут."), 429
+            profile_attempts[key] = (first, count + 1)
+        body = request.get_json(silent=True) or {}
+        if request.path.endswith("create"):
+            name = body.get("name")
+            if not isinstance(name, str):
+                return jsonify(ok=False, error="Укажите название профиля"), 400
+            try:
+                user, token = registry.accounts.create(name)
+            except ValueError as exc:
+                return jsonify(ok=False, error=str(exc)), 400
+        else:
+            token = body.get("token")
+            user = registry.accounts.authenticate(token) if isinstance(token, str) else None
+            if user is None:
+                return jsonify(ok=False, error="Неизвестный ключ профиля"), 401
+        response = jsonify(ok=True, user=registry.accounts.public(user), token=token)
+        response.set_cookie("delugi_session", token, httponly=True, secure=request.is_secure,
+                            samesite="Strict", max_age=365 * 86400)
+        return response
+
+    @app.post("/api/profiles/leave")
+    def leave_profile_api():
+        response = jsonify(ok=True)
+        response.delete_cookie("delugi_session")
+        return response
+
+    @app.get("/api/profiles/current")
+    def account_api():
+        return jsonify(ok=True, user=registry.accounts.public(g.user))
+
+    @app.get("/api/account/device")
+    def device_account_api():
+        return jsonify(ok=True, device_token=g.user["device_token"], user=registry.accounts.public(g.user))
 
     # ---------- Веб-интерфейс ----------
     @app.route("/")
     def index() -> str:
-        return render_template("index.html", server_lan_url=f"http://{service.lan_ip}:{service.port}")
+        return render_template("index.html", server_lan_url=f"http://{service.lan_ip}:{service.port}", profile_name=g.user["name"], profile_id=g.user["id"])
 
     @app.route("/api/state")
     def api_state() -> Response:
@@ -436,7 +522,7 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
                 "service": "trmnl",
                 "version": APP_VERSION,
                 "server_time_ms": int(time.time() * 1000),
-                "active_mode": service.storage.get_active_mode(),
+                "authentication_required": True,
             }
         )
 
@@ -466,6 +552,7 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
                 "ok": True,
                 "server_time_ms": result["server_time_ms"],
                 "accepted_todo_ids": result["accepted_todo_ids"],
+                "profile_id": g.user["id"],
                 "accepted_list_ids": result["accepted_list_ids"],
                 "todos": result["todos"],
                 "lists": result["lists"],
@@ -495,7 +582,6 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
             )
         except (TypeError, ValueError) as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
-        service._last_focus_bucket = -1
         service._last_focus_push_bucket = -1
         switch_now = bool(body.get("switch_now", True))
         if switch_now:
@@ -508,7 +594,6 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
     @app.route("/api/focus/stop", methods=["POST"])
     def api_focus_stop() -> Response:
         focus = service.storage.stop_focus()
-        service._last_focus_bucket = -1
         service._last_focus_push_bucket = -1
         if service.storage.get_active_mode() == "focus":
             prev = service.storage.get_previous_mode()
@@ -771,17 +856,45 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
         service.log("WEB", "POST", "/api/mcp/settings", 200, f"allow_2fa_codes={settings['allow_2fa_codes']}")
         return jsonify({"ok": True, "settings": settings})
 
-    # ---------- Экран [5] MCP ----------
+    # ---------- Экран [5] Агент ----------
     @app.route("/api/agent/screen", methods=["POST"])
     def api_agent_screen() -> Response:
         body = request.get_json(silent=True) or {}
-        screen = service.storage.set_agent_screen(body)
+        try:
+            screen = service.storage.set_agent_screen(body)
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
         switch_now = bool(body.get("switch_now", True))
         if switch_now:
             frame = service.switch_mode("agent", force_full=False, source="web:agent_screen")
         else:
             frame = service.rebuild_frame(refresh_mode="partial", notify=True, push=service.storage.get_active_mode() == "agent")
-        return jsonify({"ok": True, "screen": screen, "active_mode": frame.mode, "frame_hash": frame.frame_hash})
+        return jsonify({"ok": True, "screen": service.storage.get_agent_message(screen["id"]),
+                        "active_mode": frame.mode, "frame_hash": frame.frame_hash})
+
+    @app.get("/api/agent/messages")
+    def api_agent_messages():
+        try:
+            offset = max(0, int(request.args.get("offset", 0)))
+            limit = max(1, min(100, int(request.args.get("limit", 20))))
+        except ValueError:
+            return jsonify(ok=False, error="Некорректная страница истории"), 400
+        return jsonify(ok=True, **service.storage.get_agent_messages(offset, limit))
+
+    @app.post("/api/agent/messages/<message_id>/<action>")
+    def api_agent_message_action(message_id, action):
+        try:
+            message = service.storage.act_on_agent_message(message_id, action)
+        except KeyError:
+            return jsonify(ok=False, error="Сообщение не найдено"), 404
+        except ValueError as exc:
+            return jsonify(ok=False, error=str(exc)), 400
+        if action == "show":
+            frame = service.switch_mode("agent", source="web:agent_message")
+        else:
+            frame = service.rebuild_frame(refresh_mode="partial", notify=True,
+                                          push=service.storage.get_active_mode() == "agent")
+        return jsonify(ok=True, message=message, active_mode=frame.mode)
 
     @app.route("/api/2fa/<account_id>", methods=["DELETE"])
     def api_2fa_delete(account_id: str) -> Response:
@@ -806,7 +919,10 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
     @app.route("/api/device/heartbeat", methods=["POST"])
     def api_device_heartbeat() -> Response:
         body = request.get_json(silent=True) or {}
-        remote_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "")
+        remote_ip = request.remote_addr or ""
+        # Адрес для push берём из соединения, а не из подставленного поля пакета.
+        if g.is_device:
+            body["ip"] = remote_ip
         dev = service.storage.update_device(body, remote_ip=remote_ip)
         frame = service.current_frame()
         last_hash = str(body.get("last_hash") or "")
@@ -823,6 +939,7 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
             {
                 "ok": True,
                 "needs_update": needs_update,
+                "profile_id": g.user["id"],
                 "frame_hash": frame.frame_hash,
                 "mode": frame.mode,
                 "refresh_mode": frame.refresh_mode,
@@ -922,7 +1039,7 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
 
     @app.route("/api/simulator/heartbeat", methods=["POST"])
     def api_simulator_heartbeat() -> Response:
-        """Симулирует реальный цикл обмена ESP32: POST heartbeat -> GET frame.bin (48 КБ)."""
+        """Симулирует обмен ESP32: POST heartbeat -> GET frame.bin (116 160 байт)."""
         frame = service.current_frame()
         sim_payload = {
             "mac": "AA:BB:CC:11:22:33",
@@ -962,4 +1079,4 @@ def create_app(port: int = DEFAULT_PORT, storage: Storage | None = None, start_b
             }
         )
 
-    return app, service
+    return app, registry

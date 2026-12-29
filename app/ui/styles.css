@@ -1116,6 +1116,18 @@ button, input, select, textarea {
   gap: 8px;
 }
 
+.hotkeys-toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.hotkeys-list { margin-top: 12px; }
+.hotkey-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.hotkey-row kbd { font: inherit; white-space: nowrap; }
+.hotkey-row input { min-width: 0; width: 155px; padding: 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; }
+.hotkey-row > span { flex: 1; }
+.profiles-list { display: flex; flex-direction: column; gap: 8px; }
+#profileForm .field, #profileKeys .field { margin-bottom: 12px; }
+#profilesModal { z-index: 180; }
+.hotkey-row small { display: block; color: var(--text-muted); margin-top: 2px; }
+.hotkey-row.hotkey-failed small { color: var(--warn); }
+
 .field-hint {
   margin-top: 5px;
   font-size: 11.5px;

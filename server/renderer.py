@@ -19,7 +19,7 @@ import math
 import time
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .config import (
     FRAME_BYTES,
@@ -288,14 +288,26 @@ def _format_due_short(due_date: str | None) -> str:
 
 
 def _draw_cloud_shape(cv: TriColorCanvas, cx: int, cy: int, scale: float, fill: int = WHITE, outline: int = BLACK, width: int = 3) -> None:
-    cv.ellipse([cx - int(32 * scale), cy - int(6 * scale), cx - int(4 * scale), cy + int(22 * scale)], fill=fill, outline=outline, width=width)
-    cv.ellipse([cx - int(18 * scale), cy - int(22 * scale), cx + int(16 * scale), cy + int(12 * scale)], fill=fill, outline=outline, width=width)
-    cv.ellipse([cx + int(4 * scale), cy - int(10 * scale), cx + int(34 * scale), cy + int(20 * scale)], fill=fill, outline=outline, width=width)
-    cv.rectangle([cx - int(22 * scale), cy + int(2 * scale), cx + int(22 * scale), cy + int(22 * scale) - width], fill=fill)
-    cv.ellipse([cx - int(28 * scale), cy - int(2 * scale), cx - int(6 * scale), cy + int(19 * scale)], fill=fill)
-    cv.ellipse([cx - int(15 * scale), cy - int(18 * scale), cx + int(13 * scale), cy + int(10 * scale)], fill=fill)
-    cv.ellipse([cx + int(5 * scale), cy - int(6 * scale), cx + int(30 * scale), cy + int(18 * scale)], fill=fill)
-    cv.line([cx - int(22 * scale), cy + int(22 * scale) - 1, cx + int(24 * scale), cy + int(22 * scale) - 1], fill=outline, width=width)
+    # Сначала объединяем силуэт, затем строим внутренний отступ от его края.
+    # Отдельные белые эллипсы затирали внешний контур до одного пикселя.
+    half_w, half_h = math.ceil(35 * scale) + width, math.ceil(23 * scale) + width
+    shape = Image.new("L", (half_w * 2 + 1, half_h * 2 + 1), 0)
+    draw = ImageDraw.Draw(shape)
+
+    def box(coords: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+        x1, y1, x2, y2 = coords
+        return (half_w + int(x1 * scale), half_h + int(y1 * scale),
+                half_w + int(x2 * scale), half_h + int(y2 * scale))
+
+    for bounds in ((-32, -6, -4, 22), (-18, -22, 16, 12), (4, -10, 34, 20)):
+        draw.ellipse(box(bounds), fill=255)
+    draw.rectangle(box((-22, 2, 22, 22)), fill=255)
+    inner = shape.filter(ImageFilter.MinFilter(width * 2 + 1))
+    pos = (cx - half_w, cy - half_h)
+    for color, mask in ((outline, shape), (fill, inner)):
+        bw, red = cv._split_color(color)
+        cv.img_bw.paste(bw, pos, mask)
+        cv.img_red.paste(red, pos, mask)
 
 
 def _draw_weather_icon(cv: TriColorCanvas, icon: str, cx: int, cy: int, size: int = 84) -> None:
@@ -357,7 +369,7 @@ def _draw_weather_icon(cv: TriColorCanvas, icon: str, cx: int, cy: int, size: in
         _draw_cloud_shape(cv, cx, cy, scale, fill=WHITE, outline=BLACK, width=lw)
 
 
-def _draw_header(cv: TriColorCanvas, title: str, now_dt: datetime) -> None:
+def _draw_header(cv: TriColorCanvas, title: str, now_dt: datetime, *, show_datetime: bool = True) -> None:
     font_title = _load_font("bold", 25)
     font_date = _load_font("bold", 17)
     font_clock = _load_font("bold", 27)
@@ -370,8 +382,10 @@ def _draw_header(cv: TriColorCanvas, title: str, now_dt: datetime) -> None:
     date_str = f"{WEEKDAYS_FULL_RU[now_dt.weekday()]}, {now_dt.day} {MONTHS_GEN_RU[now_dt.month]}"
     clock_w = _text_width(cv, clock_str, font_clock)
     date_w = _text_width(cv, date_str, font_date)
-    cv.text((SCREEN_WIDTH - 24 - clock_w, 14), clock_str, fill=BLACK, font=font_clock)
-    cv.text((SCREEN_WIDTH - 24 - clock_w - 18 - date_w, 20), date_str, fill=BLACK, font=font_date)
+    if show_datetime:
+        cv.text((SCREEN_WIDTH - 24 - clock_w, 14), clock_str, fill=BLACK, font=font_clock)
+        # Фиксируем дату вне области часов: ширина цифр не должна сдвигать всю шапку.
+        cv.text((760 - 18 - date_w, 20), date_str, fill=BLACK, font=font_date)
 
     cv.line([0, HEADER_H - 3, SCREEN_WIDTH, HEADER_H - 3], fill=BLACK, width=3)
 
@@ -381,7 +395,7 @@ def _draw_footer(cv: TriColorCanvas, active_mode: str, state: dict[str, Any], no
     del state, now_dt
     cv.line([0, FOOTER_Y, SCREEN_WIDTH, FOOTER_Y], fill=BLACK, width=3)
 
-    font_tab = _load_font("bold", 16)
+    font_tab = _load_font("bold", 20)
     pad_x = 18
     gap = 10
     n = len(MODES)
@@ -392,15 +406,13 @@ def _draw_footer(cv: TriColorCanvas, active_mode: str, state: dict[str, Any], no
     for idx, mode_key in enumerate(MODES, start=1):
         x = pad_x + (idx - 1) * (pill_w + gap)
         label = f"{idx} {MODE_LABELS[mode_key].upper()}"
-        tw = _text_width(cv, label, font_tab)
-        tx = x + (pill_w - tw) // 2
+        left, top, right, bottom = cv.textbbox((0, 0), label, font_tab)
+        tx = x + (pill_w - (right - left)) // 2 - left
+        ty = y_top + (y_bot - y_top - 6 - (bottom - top)) // 2 - top
+        cv.rounded_rectangle([x, y_top, x + pill_w, y_bot], radius=7, fill=WHITE, outline=BLACK, width=3)
         if mode_key == active_mode:
-            cv.rounded_rectangle([x, y_top, x + pill_w, y_bot], radius=7, fill=WHITE, outline=BLACK, width=3)
             cv.line([x + 12, y_bot - 5, x + pill_w - 12, y_bot - 5], fill=BLACK, width=3)
-            cv.text((tx, y_top + 6), label, fill=BLACK, font=font_tab)
-        else:
-            cv.rounded_rectangle([x, y_top, x + pill_w, y_bot], radius=7, fill=WHITE, outline=BLACK, width=2)
-            cv.text((tx, y_top + 7), label, fill=BLACK, font=font_tab)
+        cv.text((tx, ty), label, fill=BLACK, font=font_tab)
 
 
 def _draw_progress_bar(cv: TriColorCanvas, x: int, y: int, w: int, h: int, fraction: float, *, fill_color: int = BLACK) -> None:
@@ -747,19 +759,32 @@ def _render_weather(cv: TriColorCanvas, state: dict[str, Any], weather: dict[str
             cv.line([rx, ry + row_h - 1, rx + rw, ry + row_h - 1], fill=BLACK, width=2)
 
 
+def totp_display_codes(state: dict[str, Any], now_ts: float) -> tuple[str, ...]:
+    """Только коды шести видимых карточек; без секунд отсчёта и скрытых аккаунтов."""
+    codes = []
+    for acc in (state.get("totp_accounts") or [])[:6]:
+        try:
+            code, _ = generate_totp(acc["secret"], period=int(acc.get("period", 30)),
+                                    digits=int(acc.get("digits", 6)),
+                                    algorithm=str(acc.get("algorithm", "SHA1")), now=now_ts)
+            codes.append(format_code(code))
+        except Exception:  # noqa: BLE001
+            codes.append("ERR OR")
+    return tuple(codes)
+
+
 def _render_2fa(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, now_ts: float) -> None:
-    _draw_header(cv, "2FA КОДЫ (TOTP)", now_dt)
+    # Кадр не зависит от текущей секунды или часов: только от кодов и настроек.
+    _draw_header(cv, "2FA КОДЫ (TOTP)", now_dt, show_datetime=False)
 
     auto_hide = int(state.get("totp_auto_hide_sec", 60))
-    changed_at = float(state.get("mode_changed_at", now_ts))
     if auto_hide > 0:
-        hide_left = max(0, int(math.ceil(auto_hide - (now_ts - changed_at))))
-        badge = f"Автоскрытие: {hide_left} с"
+        badge = f"Автоскрытие через {auto_hide} с"
     else:
         badge = "Автоскрытие выкл."
 
     cv.rounded_rectangle([24, HEADER_H + 14, SCREEN_WIDTH - 24, HEADER_H + 50], radius=6, fill=WHITE, outline=BLACK, width=3)
-    cv.text((38, HEADER_H + 22), "КОДЫ 30 СЕК • НЕ ОСТАВЛЯТЬ НА ЭКРАНЕ", fill=BLACK, font=_load_font("bold", 15))
+    cv.text((38, HEADER_H + 22), "ОБНОВЛЕНИЕ ПРИ СМЕНЕ КОДА", fill=BLACK, font=_load_font("bold", 17))
     bw = _text_width(cv, badge, _load_font("bold", 15))
     cv.text((SCREEN_WIDTH - 38 - bw, HEADER_H + 22), badge, fill=BLACK, font=_load_font("bold", 15))
 
@@ -770,6 +795,7 @@ def _render_2fa(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, now
         return
 
     visible = accounts[:6]
+    codes = totp_display_codes(state, now_ts)
     cols = 2
     rows = 2 if len(visible) <= 4 else 3
     margin_x, gap_x, gap_y = 24, 20, 16
@@ -784,31 +810,23 @@ def _render_2fa(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, now
         cy = top_y + row * (card_h + gap_y)
 
         period = int(acc.get("period", 30))
-        digits = int(acc.get("digits", 6))
-        algo = str(acc.get("algorithm", "SHA1"))
-        try:
-            raw_code, remaining = generate_totp(acc["secret"], period=period, digits=digits, algorithm=algo, now=now_ts)
-            code_str = format_code(raw_code)
-        except Exception:  # noqa: BLE001
-            code_str, remaining = "ERR OR", 0
-
-        expiring = remaining <= 8
-        cv.rounded_rectangle([cx, cy, cx + card_w, cy + card_h], radius=9, fill=WHITE, outline=(RED if expiring else BLACK), width=3)
+        code_str = codes[idx]
+        cv.rounded_rectangle([cx, cy, cx + card_w, cy + card_h], radius=9, fill=WHITE, outline=BLACK, width=3)
 
         issuer = _truncate(cv, str(acc.get("issuer") or "Сервис"), _load_font("bold", 24 if rows == 2 else 20), card_w - 98)
-        label = _truncate(cv, str(acc.get("label") or ""), _load_font("semibold", 16 if rows == 2 else 14), card_w - 98)
+        label = _truncate(cv, str(acc.get("label") or ""), _load_font("semibold", 16), card_w - 98)
         cv.text((cx + 20, cy + (14 if rows == 2 else 9)), issuer, fill=BLACK, font=_load_font("bold", 24 if rows == 2 else 20))
         if label:
-            cv.text((cx + 20, cy + (44 if rows == 2 else 32)), label, fill=BLACK, font=_load_font("semibold", 16 if rows == 2 else 14))
+            cv.text((cx + 20, cy + (44 if rows == 2 else 32)), label, fill=BLACK, font=_load_font("semibold", 16))
 
-        sec_str = f"{remaining:02d}с"
+        sec_str = f"{period}с"
         badge_w = 64
         cv.rounded_rectangle(
             [cx + card_w - badge_w - 16, cy + 14, cx + card_w - 16, cy + 44],
             radius=5,
             fill=WHITE,
             outline=BLACK,
-            width=(3 if expiring else 2),
+            width=3,
         )
         sw = _text_width(cv, sec_str, _load_font("bold", 16))
         cv.text((cx + card_w - badge_w - 16 + (badge_w - sw) // 2, cy + 19), sec_str, fill=BLACK, font=_load_font("bold", 16))
@@ -816,9 +834,6 @@ def _render_2fa(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, now
         code_font = _load_font("bold", 50 if rows == 2 else 38)
         cw = _text_width(cv, code_str, code_font)
         cv.text((cx + (card_w - cw) // 2, cy + (76 if rows == 2 else 52)), code_str, fill=BLACK, font=code_font)
-
-        bar_y = cy + card_h - (24 if rows == 2 else 18)
-        _draw_progress_bar(cv, cx + 20, bar_y, card_w - 40, 12 if rows == 2 else 9, remaining / max(1, period), fill_color=(RED if expiring else BLACK))
 
 
 def _render_dashboard(cv: TriColorCanvas, state: dict[str, Any], weather: dict[str, Any], now_dt: datetime) -> None:
@@ -1001,7 +1016,7 @@ def _render_focus(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, n
 
 def _render_agent(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, now_ts: float) -> None:
     screen = state.get("agent_screen") or {}
-    title = str(screen.get("title") or "MCP ЭКРАН").upper()
+    title = str(screen.get("title") or "АГЕНТ").upper()
     _draw_header(cv, _truncate(cv, title, _load_font("bold", 28), 520), now_dt)
 
     pad_x = 26
@@ -1010,10 +1025,10 @@ def _render_agent(cv: TriColorCanvas, state: dict[str, Any], now_dt: datetime, n
     footer_note = str(screen.get("footer_note") or "").strip()
     max_y = FOOTER_Y - (36 if footer_note else 14)
 
-    source = str(screen.get("source") or "MCP").upper()
+    source = str(screen.get("source") or "АГЕНТ").upper()
     subtitle = str(screen.get("subtitle") or "").strip()
-    expires_at = screen.get("expires_at")
-    ttl_badge = f"Автовозврат: {max(0, int(math.ceil(float(expires_at) - now_ts)))}с" if expires_at else ""
+    priority = {"high": "ВАЖНО · ", "urgent": "СРОЧНО · "}.get(screen.get("priority"), "")
+    ttl_badge = f"{priority}В ОЧЕРЕДИ: {int(screen.get('queue_count', 0))}"
 
     if source or subtitle or ttl_badge:
         font_src = _load_font("bold", 15)
@@ -1142,7 +1157,7 @@ def render_frame(
     now: float | None = None,
     refresh_mode: str = "partial",
 ) -> RenderedFrame:
-    """Рендерит активный экран 880x528 в 3-цветный PNG и буфер 116 160 байт (BW + RED)."""
+    """Рендерит Ч/Б экран 880x528 и буфер 116 160 байт (BW + пустой RED)."""
     now_ts = time.time() if now is None else now
     now_dt = datetime.fromtimestamp(now_ts)
     mode = state.get("active_mode", "todo")

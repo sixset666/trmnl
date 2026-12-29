@@ -1,7 +1,15 @@
 (() => {
   const $ = (id) => document.getElementById(id);
 
-  const invoke = window.__TAURI__?.core?.invoke;
+  const rawInvoke = window.__TAURI__?.core?.invoke;
+  const pendingCommands = new Set();
+  let profileChanging = false;
+  const invoke = rawInvoke && ((command, args) => {
+    const promise = rawInvoke(command, args);
+    pendingCommands.add(promise);
+    promise.then(() => pendingCommands.delete(promise), () => pendingCommands.delete(promise));
+    return promise;
+  });
   const listen = window.__TAURI__?.event?.listen;
 
   const LIST_COLORS = ["#2564cf", "#1f7a54", "#8a4b08", "#6f42c1", "#c4314b", "#0d7490"];
@@ -17,7 +25,7 @@
     "июля", "августа", "сентября", "октября", "ноября", "декабря",
   ];
 
-  const APP_VERSION = "1.4.0";
+  const APP_VERSION = "1.5.0";
   const EMPTY_CAT_QUOTES = [
     ["Все делюги порешаны!", "Кот официально разрешает выпить кофе и почиллить."],
     ["Чисто, как у босса!", "Ни одной горящей задачи. Можно накинуть планов или отдыхать."],
@@ -526,6 +534,10 @@
   }
 
   function renderAll() {
+    document.querySelector(".app-title").textContent = state.profile ? `Делюги · ${state.profile.name}` : "Делюги";
+    $("appShell").style.visibility = state.profile ? "visible" : "hidden";
+    $("currentProfileLabel").textContent = state.profile?.name || "Профиль не выбран";
+    if (!state.profile) $("profilesModal").classList.add("open");
     applyTheme(state.settings?.theme);
     renderSidebarCounts();
     renderHeader();
@@ -657,13 +669,13 @@
     if (st.online) {
       el.textContent = `Подключено: ${st.server_url || state.settings?.server_url || "—"}`;
     } else {
-      el.textContent = "Не подключено — нажмите «Найти экран в Wi-Fi»";
+      el.textContent = "Нет связи с сервером профиля";
     }
   }
 
   function openSettings() {
     $("setServerUrl").value = state.settings.server_url || "";
-    $("testConnResult").textContent = "Ищет запущенный сервер TRMNL в вашей локальной сети автоматически.";
+    $("testConnResult").textContent = "Адрес сервера закреплён за профилем. Для другого сервера подключите отдельный профиль.";
     renderConnStatusInModal();
     renderUpdateUi();
     $("settingsModal").classList.add("open");
@@ -749,6 +761,159 @@
 
   function closeSettings() {
     $("settingsModal").classList.remove("open");
+  }
+
+  function renderHotkeys(status) {
+    $("hotkeysSection").hidden = !status.supported;
+    $("setHotkeysEnabled").checked = status.enabled;
+    $("setHotkeysShift").value = String(status.extra_shift);
+    const active = status.bindings.filter((binding) => binding.registered).length;
+    const assigned = status.bindings.filter((binding) => binding.combo).length;
+    const failed = status.bindings.some((binding) => binding.error);
+    $("hotkeysStatus").textContent = !status.enabled
+      ? "Горячие клавиши приложения выключены."
+      : `Активны ${active} из ${assigned} назначенных.` + (failed
+        ? " Часть сочетаний недоступна. Если их использует сервер или другая программа, выберите вариант с Shift. После освобождения сочетаний нажмите «Повторить регистрацию»."
+        : " Настройки сохранены.");
+    $("hotkeysList").replaceChildren(...status.bindings.map((binding) => {
+      const row = document.createElement("div");
+      row.className = "hotkey-row" + (binding.error ? " hotkey-failed" : "");
+      const label = document.createElement("span");
+      label.textContent = binding.label;
+      const detail = document.createElement("small");
+      detail.textContent = binding.error || (binding.registered ? "Активно" : "Выключено");
+      label.append(detail);
+      const key = document.createElement("input");
+      key.readOnly = true;
+      key.value = binding.combo;
+      key.dataset.action = binding.action;
+      key.dataset.key = binding.key;
+      key.placeholder = "Не назначено";
+      key.setAttribute("aria-label", `Сочетание: ${binding.label}`);
+      key.addEventListener("focus", async () => {
+        key.dataset.ready = "false";
+        try {
+          await invoke("suspend_hotkeys");
+          key.dataset.ready = "true";
+          $("hotkeysStatus").textContent = "Нажмите новое сочетание. Затем нажмите «Применить».";
+        } catch (err) { showToast(String(err)); }
+      });
+      key.addEventListener("blur", () => {
+        key.dataset.ready = "false";
+        invoke("retry_hotkeys").catch(err => showToast(String(err)));
+      });
+      key.addEventListener("keydown", (event) => {
+        if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) return;
+        event.preventDefault();
+        if (key.dataset.ready !== "true") return;
+        if (/^(Control|Alt|Shift|Meta)/.test(event.code)) return;
+        if (!event.ctrlKey && !event.altKey && !event.metaKey) {
+          $("hotkeysStatus").textContent = "Добавьте Ctrl, Alt или Win к выбранной клавише.";
+          return;
+        }
+        key.value = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.metaKey && "Super", event.code].filter(Boolean).join("+");
+      });
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "icon-btn";
+      clear.textContent = "✕";
+      clear.setAttribute("aria-label", `Убрать сочетание: ${binding.label}`);
+      clear.addEventListener("click", () => { key.value = ""; });
+      row.append(label, key, clear);
+      return row;
+    }));
+  }
+
+  async function refreshHotkeys() {
+    if (!invoke) return;
+    try {
+      renderHotkeys(await invoke("get_hotkey_status"));
+    } catch (err) {
+      showToast(String(err));
+    }
+  }
+
+  async function applyHotkeys(retry = false) {
+    $("btnSaveHotkeys").disabled = true;
+    $("btnRetryHotkeys").disabled = true;
+    try {
+      if (!retry) {
+        state.settings = await invoke("update_settings", { settings: {
+          ...state.settings,
+          hotkeys_enabled: $("setHotkeysEnabled").checked,
+          hotkeys_extra_shift: $("setHotkeysShift").value === "true",
+          hotkey_bindings: Object.fromEntries([...document.querySelectorAll("#hotkeysList input")].map(el => [el.dataset.action, el.value])),
+        } });
+        await refreshHotkeys();
+      } else {
+        renderHotkeys(await invoke("retry_hotkeys"));
+      }
+    } catch (err) {
+      $("hotkeysStatus").textContent = String(err);
+      showToast(String(err));
+    } finally {
+      $("btnSaveHotkeys").disabled = false;
+      $("btnRetryHotkeys").disabled = false;
+    }
+  }
+
+  async function showProfiles() {
+    clearTimeout(titleSaveTimer);
+    clearTimeout(noteSaveTimer);
+    const current = state.todos.find(t => t.id === selectedTodoId);
+    if (current) {
+      const text = $("detailTitle").value.trim();
+      const note = $("detailNote").value;
+      if ((text && text !== current.text) || note !== current.note) await updateTodo({ id: current.id, text: text || current.text, note });
+    }
+    $("profilesModal").classList.add("open");
+    $("profileServer").value = state.profile?.server_url || state.settings.server_url;
+    $("profileError").textContent = "";
+    $("btnCloseProfiles").hidden = !state.profile;
+    const profiles = await invoke("list_profiles");
+    $("profilesList").replaceChildren(...profiles.map(profile => {
+      const button = document.createElement("button");
+      button.className = "btn-secondary";
+      button.textContent = `${profile.name} · ${profile.server_url}`;
+      button.addEventListener("click", () => changeProfile("select_profile", { id: profile.id }));
+      return button;
+    }));
+  }
+
+  async function changeProfile(command, args) {
+    if (profileChanging) return;
+    profileChanging = true;
+    $("btnAddProfile").disabled = true;
+    try {
+      await Promise.allSettled([...pendingCommands]);
+      const next = await invoke(command, args);
+      clearTimeout(titleSaveTimer);
+      clearTimeout(noteSaveTimer);
+      selectedTodoId = null;
+      lastRankLevel = null;
+      searchQuery = "";
+      activeView = "my_day";
+      $("searchInput").value = "";
+      $("quickAddInput").value = "";
+      $("detailTitle").value = "";
+      $("detailNote").value = "";
+      $("profileTransferKey").value = "";
+      $("profileDeviceKey").value = "";
+      $("profileImportKey").value = "";
+      $("profileKeys").hidden = true;
+      $("hotkeysList").replaceChildren();
+      $("hotkeysStatus").textContent = "";
+      state = next;
+      closeSettings();
+      $("profilesModal").classList.remove("open");
+      selectView("my_day");
+      showToast(`Профиль: ${state.profile.name}`);
+    } catch (err) {
+      $("profileError").textContent = String(err);
+    } finally {
+      profileChanging = false;
+      $("btnAddProfile").disabled = false;
+    }
   }
 
   function bindEvents() {
@@ -953,37 +1118,51 @@
       });
     }
 
+    // Локальные профили и их персональные сочетания.
+    $("btnProfiles").addEventListener("click", () => showProfiles().catch(err => showToast(String(err))));
+    $("btnCloseProfiles").addEventListener("click", () => { if (state.profile && !profileChanging) $("profilesModal").classList.remove("open"); });
+    $("profileForm").addEventListener("submit", (event) => {
+      event.preventDefault();
+      changeProfile("add_profile", { serverUrl: $("profileServer").value, name: $("profileName").value, token: $("profileImportKey").value || null });
+    });
+    $("setHotkeysShift").addEventListener("change", () => {
+      const prefix = $("setHotkeysShift").value === "true" ? "Ctrl+Alt+Shift" : "Ctrl+Alt";
+      document.querySelectorAll("#hotkeysList input").forEach(el => { el.value = `${prefix}+${el.dataset.key}`; });
+    });
+    $("btnProfileKeys").addEventListener("click", async () => {
+      try {
+        const keys = await invoke("get_profile_keys");
+        $("profileTransferKey").value = keys.profile_token;
+        $("profileDeviceKey").value = keys.device_token;
+        $("profileKeys").hidden = false;
+      } catch (err) { showToast(String(err)); }
+    });
+
     // Настройки
     $("btnSettings").addEventListener("click", openSettings);
+    $("btnSettings").addEventListener("click", refreshHotkeys);
+    $("btnSaveHotkeys").addEventListener("click", () => applyHotkeys());
+    $("btnRetryHotkeys").addEventListener("click", () => applyHotkeys(true));
     $("btnCloseSettings").addEventListener("click", closeSettings);
     $("settingsModal").addEventListener("click", (e) => {
       if (e.target === $("settingsModal")) closeSettings();
     });
 
-    // Автопоиск сервера в локальной сети (UDP discovery)
     $("btnDiscoverServer").addEventListener("click", async () => {
-      if (!invoke) return;
-      const btn = $("btnDiscoverServer");
-      btn.disabled = true;
-      btn.textContent = "Поиск…";
-      $("testConnResult").textContent = "Сканирую локальную сеть (UDP 41890)…";
+      try {
+        const status = await invoke("sync_now");
+        state.sync_status = status;
+        renderSyncStatus();
+        renderConnStatusInModal();
+        $("testConnResult").textContent = status.online ? "Профиль подключён к серверу" : status.last_error || "Сервер недоступен";
+      } catch (err) { showToast(String(err)); }
+    });
+    $("btnFindProfileServer").addEventListener("click", async () => {
       try {
         const found = await invoke("discover_server");
-        if (found) {
-          await refreshFromBackend();
-          $("setServerUrl").value = found.url;
-          $("testConnResult").textContent = `Найден и подключён: ${found.url}`;
-          renderConnStatusInModal();
-          showToast(`Подключено к ${found.ip}`);
-        } else {
-          $("testConnResult").textContent = "Экран не найден. Убедитесь, что ПК и телефон в одной Wi-Fi сети и запущен сервер.";
-        }
-      } catch (err) {
-        $("testConnResult").textContent = String(err);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Найти экран в Wi-Fi";
-      }
+        if (found) $("profileServer").value = found.url;
+        else $("profileError").textContent = "Сервер не найден. Укажите его адрес вручную.";
+      } catch (err) { $("profileError").textContent = String(err); }
     });
 
     // Ручной ввод адреса (в <details>)
@@ -1027,21 +1206,28 @@
       return;
     }
     await refreshFromBackend();
+    if (!state.profile) await showProfiles();
+    else $("profilesModal").classList.remove("open");
 
     if (listen) {
+      await listen("hotkey-result", (ev) => {
+        showToast(ev.payload.message);
+        if (!ev.payload.ok) $("hotkeysStatus").textContent = ev.payload.message;
+      });
       await listen("sync-status", (ev) => {
-        state.sync_status = ev.payload;
+        if (profileChanging || ev.payload.profile_id !== state.profile?.id) return;
+        state.sync_status = ev.payload.status;
         renderSyncStatus();
       });
       await listen("data-updated", (ev) => {
-        if (ev.payload) {
+        if (!profileChanging && ev.payload?.profile?.id === state.profile?.id) {
           state = ev.payload;
           renderAll();
         }
       });
     }
 
-    if (state.settings?.auto_check_updates !== false) {
+    if (state.profile && state.settings?.auto_check_updates !== false) {
       setTimeout(() => runCheckUpdate(true), 2000);
     }
 
